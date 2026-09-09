@@ -78,7 +78,7 @@ export const initialAssets = [
   { symbol: 'GOOG', name: 'Alphabet Inc.', type: 'stock', isIndex: false },
   { symbol: 'CRCL', name: 'Cricut Inc.', type: 'stock', isIndex: false },
   { symbol: 'META', name: 'Meta', type: 'stock', isIndex: false },
-  { symbol: 'ADBE', name: 'Adobe', type: 'stock', isIndex: false },
+  { symbol: 'NTSK', name: 'NTSK', type: 'stock', isIndex: false },
   { symbol: 'AMZN', name: 'Amazon', type: 'stock', isIndex: false },
   { symbol: 'TSLA', name: 'Tesla', type: 'stock', isIndex: false },
   { symbol: 'ORCL', name: 'Oracle', type: 'stock', isIndex: false },
