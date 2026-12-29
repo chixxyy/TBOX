@@ -1,0 +1,8 @@
+name = "tradingbox"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tradingbox-db"
+database_id = "1cba9926-97b7-4a75-b01c-16204eb8e5ac"

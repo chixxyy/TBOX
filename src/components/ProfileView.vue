@@ -21,11 +21,15 @@ const confirmNewPassword = ref('')
 const showPasswordConfirm = ref(false)
 const windowWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1200)
 
-import { supabase, wipeLocalDatabase } from '../services/supabase'
+import { supabase, wipeDatabaseFromClient } from '../services/supabase'
 import { isAdmin, usePortfolioStore, useSportsPredictionsStore, useChatStore } from '../stores'
 
-const handleWipeDatabase = () => {
-  wipeLocalDatabase()
+const handleWipeDatabase = async () => {
+  const res = await wipeDatabaseFromClient()
+  if (!res.ok) {
+    showToast('清空失敗', res.error || '權限不足或伺服器錯誤', false)
+    return
+  }
   usePortfolioStore().portfolio = []
   usePortfolioStore().priceAlerts = []
   usePortfolioStore().clearVirtualData()

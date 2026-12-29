@@ -1,177 +1,77 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string
-
-const rawSupabase = createClient(supabaseUrl || 'https://placeholder.supabase.co', supabaseAnonKey || 'placeholder')
+import type { SupabaseClient } from '@supabase/supabase-js'
 
 // ============================================================================
-// LOCAL FALLBACK ENGINE (Auto-engages when Supabase project is paused/expired)
+// CLOUDFLARE D1 ADAPTER (with DEV-only localStorage fallback for `vite dev`)
 // ============================================================================
 
+const TOKEN_KEY = 'tbox_d1_token'
 const STORAGE_PREFIX = 'tbox_local_db_'
-const SESSION_KEY = 'tbox_local_auth_session'
-const USERS_KEY = 'tbox_local_auth_users'
+const LOCAL_SESSION_KEY = 'tbox_local_auth_session'
+const LOCAL_USERS_KEY = 'tbox_local_auth_users'
 
-interface LocalUser {
-  id: string
-  email: string
-  password: string
-  user_metadata: {
-    full_name: string
-    nickname?: string
-    avatar_url: string
-  }
-}
+const DEV_ADMIN_PASSWORD = import.meta.env.DEV ? 'admin1234' : crypto.randomUUID()
 
-// Dev-only password: in production builds this is a random value nobody knows,
-// so the seeded local admins can't be logged into from a deployed site.
-const LOCAL_DEFAULT_PASSWORD: string = import.meta.env.DEV
-  ? 'admin1234'
-  : (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Math.random()))
+let useLocalDevFallback = false
+let cachedSession: any = null
 
-const DEFAULT_ADMIN: LocalUser = {
-  id: '00000000-0000-4000-a000-000000000001',
-  email: 'a27976566@gmail.com',
-  password: LOCAL_DEFAULT_PASSWORD,
-  user_metadata: {
-    full_name: 'Admin',
-    nickname: 'Admin',
-    avatar_url: 'https://ui-avatars.com/api/?name=Admin&background=3b82f6&color=fff&rounded=true'
-  }
-}
-
-const SECONDARY_ADMIN: LocalUser = {
-  id: '00000000-0000-4000-a000-000000000002',
-  email: 'admin@tradingbox.com',
-  password: LOCAL_DEFAULT_PASSWORD,
-  user_metadata: {
-    full_name: 'Admin',
-    nickname: 'Admin',
-    avatar_url: 'https://ui-avatars.com/api/?name=Admin&background=6366f1&color=fff&rounded=true'
-  }
-}
-
-function getLocalUsers(): LocalUser[] {
+function getStoredToken(): string | null {
   try {
-    const raw = localStorage.getItem(USERS_KEY)
-    if (raw) {
-      const parsed: LocalUser[] = JSON.parse(raw)
-      // Ensure default admins always exist
-      for (const admin of [DEFAULT_ADMIN, SECONDARY_ADMIN]) {
-        if (!parsed.some(u => u.email.toLowerCase() === admin.email.toLowerCase())) {
-          parsed.push(admin)
-        }
-      }
-      return parsed
-    }
-  } catch { /* ignore */ }
-  const initial = [DEFAULT_ADMIN, SECONDARY_ADMIN]
-  localStorage.setItem(USERS_KEY, JSON.stringify(initial))
-  return initial
-}
-
-function saveLocalUsers(users: LocalUser[]) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users))
-}
-
-function getTable(table: string): any[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_PREFIX + table)
-    return raw ? JSON.parse(raw) : []
-  } catch {
-    return []
-  }
-}
-
-function saveTable(table: string, rows: any[]) {
-  localStorage.setItem(STORAGE_PREFIX + table, JSON.stringify(rows))
-}
-
-export function wipeLocalDatabase() {
-  const tables = [
-    'messages',
-    'profiles',
-    'price_alerts',
-    'portfolio',
-    'virtual_accounts',
-    'virtual_portfolio',
-    'virtual_pending_orders',
-    'sports_predictions'
-  ]
-  tables.forEach(t => localStorage.removeItem(STORAGE_PREFIX + t))
-  localStorage.setItem(USERS_KEY, JSON.stringify([DEFAULT_ADMIN, SECONDARY_ADMIN]))
-}
-
-// Initialize clean default admin users if not initialized
-getLocalUsers()
-
-const authListeners = new Set<(event: string, session: any) => void>()
-
-function buildSession(user: LocalUser) {
-  return {
-    access_token: 'local-token-' + user.id,
-    token_type: 'bearer',
-    expires_in: 360000,
-    refresh_token: 'local-refresh-' + user.id,
-    user: {
-      id: user.id,
-      email: user.email,
-      role: 'authenticated',
-      user_metadata: user.user_metadata
-    }
-  }
-}
-
-function getLocalSession(): any {
-  try {
-    const raw = localStorage.getItem(SESSION_KEY)
-    return raw ? JSON.parse(raw) : null
+    return localStorage.getItem(TOKEN_KEY)
   } catch {
     return null
   }
 }
 
-function setLocalSession(session: any, eventName = 'SIGNED_IN') {
-  if (session) {
-    localStorage.setItem(SESSION_KEY, JSON.stringify(session))
-  } else {
-    localStorage.removeItem(SESSION_KEY)
-  }
-  authListeners.forEach(cb => {
-    try { cb(eventName, session) } catch { /* ignore */ }
-  })
-}
-
-function isNetworkFailure(err: any): boolean {
-  if (!err) return false
-  const msg = String(err.message || err || '').toLowerCase()
-  return (
-    msg.includes('failed to fetch') ||
-    msg.includes('networkerror') ||
-    msg.includes('load failed') ||
-    msg.includes('enotfound') ||
-    msg.includes('err_name_not_resolved') ||
-    msg.includes('fetch')
-  )
-}
-
-// Track whether remote Supabase is unreachable so we don't wait for DNS timeout on every query
-let isOfflineMode = false
-
-async function withTimeout<T>(promise: Promise<T>, ms = 1500): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('Failed to fetch (timeout)')), ms)
-  })
+function setStoredToken(token: string | null) {
   try {
-    return await Promise.race([promise, timeoutPromise])
-  } finally {
-    clearTimeout(timer!)
-  }
+    if (token) localStorage.setItem(TOKEN_KEY, token)
+    else localStorage.removeItem(TOKEN_KEY)
+  } catch { /* ignore */ }
 }
 
-class LocalQueryBuilder {
+const authListeners = new Set<(event: string, session: any) => void>()
+
+function emitAuth(event: string, session: any) {
+  cachedSession = session
+  authListeners.forEach(cb => {
+    try { cb(event, session) } catch { /* ignore */ }
+  })
+}
+
+// ============================================================================
+// DEV-ONLY LOCAL FALLBACK (Used only when running `npm run dev` without Pages)
+// ============================================================================
+
+interface LocalUser {
+  id: string
+  email: string
+  password: string
+  user_metadata: { full_name: string; nickname?: string; avatar_url: string }
+}
+
+function getLocalUsers(): LocalUser[] {
+  if (!import.meta.env.DEV) return []
+  try {
+    const raw = localStorage.getItem(LOCAL_USERS_KEY)
+    if (raw) return JSON.parse(raw)
+  } catch { /* ignore */ }
+  const initial: LocalUser[] = [
+    {
+      id: '00000000-0000-4000-a000-000000000001',
+      email: 'a27976566@gmail.com',
+      password: DEV_ADMIN_PASSWORD,
+      user_metadata: {
+        full_name: 'Admin',
+        nickname: 'Admin',
+        avatar_url: 'https://ui-avatars.com/api/?name=Admin&background=3b82f6&color=fff&rounded=true'
+      }
+    }
+  ]
+  localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(initial))
+  return initial
+}
+
+class LocalDevQueryBuilder {
   private table: string
   private op: 'select' | 'insert' | 'update' | 'delete' = 'select'
   private payload: any = null
@@ -185,353 +85,337 @@ class LocalQueryBuilder {
   constructor(table: string) {
     this.table = table
   }
+  select(_cols = '*', _opts?: any) { return this }
+  insert(data: any) { this.op = 'insert'; this.payload = data; return this }
+  update(data: any) { this.op = 'update'; this.payload = data; return this }
+  delete(_opts?: any) { this.op = 'delete'; return this }
+  eq(col: string, val: any) { this.filters.push(r => String(r[col]) === String(val)); return this }
+  order(col: string, opts?: { ascending?: boolean }) { this.orderField = col; this.orderAsc = opts?.ascending ?? true; return this }
+  limit(n: number) { this.limitCount = n; return this }
+  single() { this.isSingle = true; return this }
+  maybeSingle() { this.isMaybeSingle = true; return this }
 
-  select(_columns = '*', _opts?: { count?: string }) {
-    return this
-  }
-
-  insert(data: any) {
-    this.op = 'insert'
-    this.payload = data
-    return this
-  }
-
-  update(data: any) {
-    this.op = 'update'
-    this.payload = data
-    return this
-  }
-
-  delete(_opts?: { count?: string }) {
-    this.op = 'delete'
-    return this
-  }
-
-  eq(col: string, val: any) {
-    this.filters.push((row) => String(row[col]) === String(val))
-    return this
-  }
-
-  order(col: string, opts?: { ascending?: boolean }) {
-    this.orderField = col
-    this.orderAsc = opts?.ascending ?? true
-    return this
-  }
-
-  limit(n: number) {
-    this.limitCount = n
-    return this
-  }
-
-  single() {
-    this.isSingle = true
-    return this
-  }
-
-  maybeSingle() {
-    this.isMaybeSingle = true
-    return this
-  }
-
-  private executeLocal(): { data: any; error: any; count?: number } {
-    let rows = getTable(this.table)
+  private exec() {
+    let rows: any[] = []
+    try { rows = JSON.parse(localStorage.getItem(STORAGE_PREFIX + this.table) || '[]') } catch { rows = [] }
 
     if (this.op === 'select') {
       let matched = rows.filter(r => this.filters.every(fn => fn(r)))
       if (this.orderField) {
-        const f = this.orderField
-        const asc = this.orderAsc
-        matched.sort((a, b) => {
-          if (a[f] < b[f]) return asc ? -1 : 1
-          if (a[f] > b[f]) return asc ? 1 : -1
-          return 0
-        })
+        const f = this.orderField, asc = this.orderAsc
+        matched.sort((a, b) => (a[f] < b[f] ? (asc ? -1 : 1) : a[f] > b[f] ? (asc ? 1 : -1) : 0))
       }
-      if (this.limitCount !== null) {
-        matched = matched.slice(0, this.limitCount)
-      }
-      if (this.isSingle) {
-        if (matched.length === 0) {
-          return { data: null, error: { code: 'PGRST116', message: 'No rows found' } }
-        }
-        return { data: matched[0], error: null }
-      }
-      if (this.isMaybeSingle) {
-        return { data: matched[0] || null, error: null }
-      }
+      if (this.limitCount !== null) matched = matched.slice(0, this.limitCount)
+      if (this.isSingle) return matched.length ? { data: matched[0], error: null } : { data: null, error: { code: 'PGRST116', message: 'No rows' } }
+      if (this.isMaybeSingle) return { data: matched[0] || null, error: null }
       return { data: matched, error: null, count: matched.length }
     }
-
     if (this.op === 'insert') {
       const items = Array.isArray(this.payload) ? this.payload : [this.payload]
       const nowIso = new Date().toISOString()
-      const inserted = items.map(item => ({
-        id: item.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 11)),
-        created_at: item.created_at || nowIso,
-        ...item
-      }))
+      const inserted = items.map(it => ({ id: it.id || crypto.randomUUID(), created_at: it.created_at || nowIso, ...it }))
       rows.push(...inserted)
-      saveTable(this.table, rows)
-      const ret = this.isSingle || this.isMaybeSingle ? inserted[0] : inserted
-      return { data: ret, error: null, count: inserted.length }
+      localStorage.setItem(STORAGE_PREFIX + this.table, JSON.stringify(rows))
+      return { data: this.isSingle || this.isMaybeSingle ? inserted[0] : inserted, error: null, count: inserted.length }
     }
-
     if (this.op === 'update') {
-      let updatedCount = 0
-      const updatedRows: any[] = []
-      rows = rows.map(r => {
-        if (this.filters.every(fn => fn(r))) {
-          updatedCount++
-          const next = { ...r, ...this.payload }
-          updatedRows.push(next)
-          return next
-        }
-        return r
-      })
-      saveTable(this.table, rows)
-      const ret = this.isSingle || this.isMaybeSingle ? (updatedRows[0] || null) : updatedRows
-      return { data: ret, error: null, count: updatedCount }
+      let count = 0
+      rows = rows.map(r => (this.filters.every(fn => fn(r)) ? (count++, { ...r, ...this.payload }) : r))
+      localStorage.setItem(STORAGE_PREFIX + this.table, JSON.stringify(rows))
+      return { data: null, error: null, count }
     }
-
     if (this.op === 'delete') {
-      const before = rows.length
       const remaining = rows.filter(r => !this.filters.every(fn => fn(r)))
-      const deletedCount = before - remaining.length
-      saveTable(this.table, remaining)
-      return { data: null, error: null, count: deletedCount }
+      const count = rows.length - remaining.length
+      localStorage.setItem(STORAGE_PREFIX + this.table, JSON.stringify(remaining))
+      return { data: null, error: null, count }
+    }
+    return { data: null, error: null }
+  }
+
+  then(onfulfilled?: any, onrejected?: any) {
+    return Promise.resolve(this.exec()).then(onfulfilled, onrejected)
+  }
+}
+
+// ============================================================================
+// CLOUDFLARE D1 QUERY BUILDER (/api/db/[table])
+// ============================================================================
+
+class D1QueryBuilder {
+  private table: string
+  private op: 'select' | 'insert' | 'update' | 'delete' = 'select'
+  private payload: any = null
+  private eqFilters: Array<[string, string]> = []
+  private orderSpec: string | null = null
+  private limitCount: number | null = null
+  private isSingle = false
+  private isMaybeSingle = false
+
+  constructor(table: string) {
+    this.table = table
+  }
+
+  select(_cols = '*', _opts?: any) { return this }
+  insert(data: any) { this.op = 'insert'; this.payload = data; return this }
+  update(data: any) { this.op = 'update'; this.payload = data; return this }
+  delete(_opts?: any) { this.op = 'delete'; return this }
+  eq(col: string, val: any) { this.eqFilters.push([col, String(val)]); return this }
+  order(col: string, opts?: { ascending?: boolean }) {
+    this.orderSpec = `${col}.${opts?.ascending === false ? 'desc' : 'asc'}`
+    return this
+  }
+  limit(n: number) { this.limitCount = n; return this }
+  single() { this.isSingle = true; return this }
+  maybeSingle() { this.isMaybeSingle = true; return this }
+
+  private async exec(): Promise<{ data: any; error: any; count?: number }> {
+    if (useLocalDevFallback) {
+      const local = new LocalDevQueryBuilder(this.table)
+      if (this.op === 'insert') local.insert(this.payload)
+      else if (this.op === 'update') local.update(this.payload)
+      else if (this.op === 'delete') local.delete()
+      this.eqFilters.forEach(([c, v]) => local.eq(c, v))
+      if (this.orderSpec) {
+        const [col, dir] = this.orderSpec.split('.')
+        local.order(col!, { ascending: dir !== 'desc' })
+      }
+      if (this.limitCount !== null) local.limit(this.limitCount)
+      if (this.isSingle) local.single()
+      if (this.isMaybeSingle) local.maybeSingle()
+      return local.then((r: any) => r)
     }
 
-    return { data: null, error: null }
+    const params = new URLSearchParams()
+    for (const [c, v] of this.eqFilters) params.append(`eq.${c}`, v)
+    if (this.orderSpec) params.set('order', this.orderSpec)
+    if (this.limitCount !== null) params.set('limit', String(this.limitCount))
+
+    const qs = params.toString()
+    const url = `/api/db/${this.table}${qs ? `?${qs}` : ''}`
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    const token = getStoredToken()
+    if (token) headers['Authorization'] = `Bearer ${token}`
+
+    const method =
+      this.op === 'select' ? 'GET' :
+      this.op === 'insert' ? 'POST' :
+      this.op === 'update' ? 'PATCH' : 'DELETE'
+
+    try {
+      const res = await fetch(url, {
+        method,
+        headers,
+        body: this.op === 'insert' || this.op === 'update' ? JSON.stringify(this.payload) : undefined
+      })
+
+      if (import.meta.env.DEV && res.status === 404) {
+        useLocalDevFallback = true
+        return this.exec()
+      }
+
+      const json: any = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) {
+        return { data: null, error: json.error || { message: `HTTP ${res.status}` } }
+      }
+
+      if (this.op === 'select') {
+        const rows = Array.isArray(json.data) ? json.data : []
+        if (this.isSingle) {
+          if (rows.length === 0) return { data: null, error: { code: 'PGRST116', message: 'No rows found' } }
+          return { data: rows[0], error: null }
+        }
+        if (this.isMaybeSingle) {
+          return { data: rows[0] || null, error: null }
+        }
+        return { data: rows, error: null, count: json.count ?? rows.length }
+      }
+
+      return { data: json.data ?? null, error: null, count: json.count }
+    } catch (err: any) {
+      return { data: null, error: { message: err?.message || 'Network error' } }
+    }
   }
 
   then<TResult1 = any, TResult2 = never>(
     onfulfilled?: ((value: { data: any; error: any; count?: number }) => TResult1 | PromiseLike<TResult1>) | null,
     onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null
   ): Promise<TResult1 | TResult2> {
-    const res = this.executeLocal()
-    return Promise.resolve(res).then(onfulfilled, onrejected)
+    return this.exec().then(onfulfilled, onrejected)
   }
 }
 
-// Hybrid Query Builder: tries remote Supabase first unless offline mode is active
-function createHybridFrom(table: string) {
-  if (isOfflineMode || getLocalSession()?.access_token?.startsWith('local-token-')) {
-    return new LocalQueryBuilder(table)
-  }
+// ============================================================================
+// AUTH CLIENT (/api/auth/*)
+// ============================================================================
 
-  const localBuilder = new LocalQueryBuilder(table)
-  let remoteBuilder: any = rawSupabase.from(table)
-
-  const proxy: any = new Proxy(localBuilder, {
-    get(target, prop: string) {
-      if (prop === 'then') {
-        return (onfulfilled?: any, onrejected?: any) => {
-          return withTimeout(Promise.resolve(remoteBuilder), 1500)
-            .then((res: any) => {
-              if (res?.error && isNetworkFailure(res.error)) {
-                isOfflineMode = true
-                return (target as any).then(onfulfilled, onrejected)
-              }
-              return onfulfilled ? onfulfilled(res) : res
-            })
-            .catch((err: any) => {
-              if (isNetworkFailure(err)) {
-                isOfflineMode = true
-                return (target as any).then(onfulfilled, onrejected)
-              }
-              return onrejected ? onrejected(err) : Promise.reject(err)
-            })
-        }
-      }
-
-      const value = (target as any)[prop]
-      if (typeof value === 'function') {
-        return (...args: any[]) => {
-          value.apply(target, args)
-          if (remoteBuilder && typeof remoteBuilder[prop] === 'function') {
-            remoteBuilder = remoteBuilder[prop](...args)
-          }
-          return proxy
-        }
-      }
-      return value
+const d1Auth = {
+  async getSession(): Promise<{ data: { session: any }; error: any }> {
+    if (useLocalDevFallback && import.meta.env.DEV) {
+      const raw = localStorage.getItem(LOCAL_SESSION_KEY)
+      const sess = raw ? JSON.parse(raw) : null
+      cachedSession = sess
+      return { data: { session: sess }, error: null }
     }
-  })
 
-  return proxy
-}
-
-// Hybrid Auth Wrapper
-const hybridAuth = {
-  async getSession() {
-    const localSess = getLocalSession()
-    if (localSess) {
-      return { data: { session: localSess }, error: null }
-    }
-    if (isOfflineMode) {
+    const token = getStoredToken()
+    if (!token) {
       return { data: { session: null }, error: null }
     }
+
     try {
-      const res = await withTimeout(rawSupabase.auth.getSession(), 1500)
-      if (res.error && isNetworkFailure(res.error)) {
-        isOfflineMode = true
-        return { data: { session: localSess }, error: null }
+      const res = await fetch('/api/auth/session', {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      if (import.meta.env.DEV && res.status === 404) {
+        useLocalDevFallback = true
+        return this.getSession()
       }
-      return res
+      const json: any = await res.json().catch(() => ({}))
+      if (!res.ok || !json.session) {
+        setStoredToken(null)
+        cachedSession = null
+        return { data: { session: null }, error: null }
+      }
+      cachedSession = json.session
+      return { data: { session: json.session }, error: null }
     } catch {
-      isOfflineMode = true
-      return { data: { session: localSess }, error: null }
+      return { data: { session: cachedSession }, error: null }
     }
   },
 
   async getUser() {
-    const localSess = getLocalSession()
-    if (localSess?.user) {
-      return { data: { user: localSess.user }, error: null }
-    }
-    if (isOfflineMode) {
-      return { data: { user: null }, error: null }
-    }
-    try {
-      return await rawSupabase.auth.getUser()
-    } catch {
-      isOfflineMode = true
-      return { data: { user: null }, error: null }
-    }
+    if (cachedSession?.user) return { data: { user: cachedSession.user }, error: null }
+    const { data } = await this.getSession()
+    return { data: { user: data.session?.user || null }, error: null }
   },
 
   async signInWithPassword({ email, password }: { email: string; password: string }) {
-    const cleanEmail = email.trim().toLowerCase()
-
-    // Always allow instant login if matching local users (or when Supabase is offline/expired)
-    if (!isOfflineMode) {
+    if (!useLocalDevFallback) {
       try {
-        const res = await withTimeout(rawSupabase.auth.signInWithPassword({ email, password }), 1500)
-        if (!res.error && res.data.session) {
-          return res
+        const res = await fetch('/api/auth/signin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        })
+        if (import.meta.env.DEV && res.status === 404) {
+          useLocalDevFallback = true
+        } else {
+          const json: any = await res.json().catch(() => ({}))
+          if (!res.ok || !json.session) {
+            return { data: { user: null, session: null }, error: new Error(json.error || 'Invalid login credentials') }
+          }
+          setStoredToken(json.session.access_token)
+          emitAuth('SIGNED_IN', json.session)
+          return { data: { user: json.session.user, session: json.session }, error: null }
         }
-        if (res.error && isNetworkFailure(res.error)) {
-          isOfflineMode = true
-        } else if (res.error) {
-          // Check if it's our seeded local admin before failing
-          const users = getLocalUsers()
-          const found = users.find(u => u.email.toLowerCase() === cleanEmail && u.password === password)
-          if (!found) return res
-        }
-      } catch {
-        isOfflineMode = true
+      } catch (err: any) {
+        return { data: { user: null, session: null }, error: new Error(err?.message || 'Failed to fetch') }
       }
     }
 
+    // DEV-only local fallback
     const users = getLocalUsers()
-    const user = users.find(u => u.email.toLowerCase() === cleanEmail && u.password === password)
-    if (!user) {
-      return { data: { user: null, session: null }, error: new Error('Invalid login credentials') }
-    }
-
-    const session = buildSession(user)
-    setLocalSession(session, 'SIGNED_IN')
+    const user = users.find(u => u.email.toLowerCase() === email.trim().toLowerCase() && u.password === password)
+    if (!user) return { data: { user: null, session: null }, error: new Error('Invalid login credentials') }
+    const session = { access_token: 'dev-' + user.id, token_type: 'bearer', expires_in: 360000, user: { id: user.id, email: user.email, role: 'authenticated', user_metadata: user.user_metadata } }
+    localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(session))
+    emitAuth('SIGNED_IN', session)
     return { data: { user: session.user, session }, error: null }
   },
 
   async signUp({ email, password, options }: { email: string; password: string; options?: any }) {
-    const cleanEmail = email.trim().toLowerCase()
-
-    if (!isOfflineMode) {
+    if (!useLocalDevFallback) {
       try {
-        const res = await rawSupabase.auth.signUp({ email, password, options })
-        if (!res.error) return res
-        if (isNetworkFailure(res.error)) {
-          isOfflineMode = true
+        const res = await fetch('/api/auth/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email,
+            password,
+            full_name: options?.data?.full_name,
+            avatar_url: options?.data?.avatar_url
+          })
+        })
+        if (import.meta.env.DEV && res.status === 404) {
+          useLocalDevFallback = true
         } else {
-          return res
+          const json: any = await res.json().catch(() => ({}))
+          if (!res.ok || !json.session) {
+            return { data: { user: null, session: null }, error: new Error(json.error || 'Signup failed') }
+          }
+          setStoredToken(json.session.access_token)
+          emitAuth('SIGNED_IN', json.session)
+          return { data: { user: json.session.user, session: json.session }, error: null }
         }
-      } catch {
-        isOfflineMode = true
+      } catch (err: any) {
+        return { data: { user: null, session: null }, error: new Error(err?.message || 'Failed to fetch') }
       }
     }
 
     const users = getLocalUsers()
+    const cleanEmail = email.trim().toLowerCase()
     if (users.some(u => u.email.toLowerCase() === cleanEmail)) {
       return { data: { user: null, session: null }, error: new Error('User already registered') }
     }
-
     const newUser: LocalUser = {
-      id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'user-' + Date.now(),
+      id: crypto.randomUUID(),
       email: email.trim(),
       password,
       user_metadata: {
-        full_name: options?.data?.full_name || email.split('@')[0] || 'User',
-        nickname: options?.data?.full_name || email.split('@')[0] || 'User',
-        avatar_url: options?.data?.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(email.split('@')[0] || 'U')}&background=random`
+        full_name: options?.data?.full_name || cleanEmail.split('@')[0] || 'User',
+        nickname: options?.data?.full_name || cleanEmail.split('@')[0] || 'User',
+        avatar_url: options?.data?.avatar_url || `https://ui-avatars.com/api/?name=U&background=random`
       }
     }
     users.push(newUser)
-    saveLocalUsers(users)
-
-    const session = buildSession(newUser)
-    setLocalSession(session, 'SIGNED_IN')
+    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users))
+    const session = { access_token: 'dev-' + newUser.id, token_type: 'bearer', expires_in: 360000, user: { id: newUser.id, email: newUser.email, role: 'authenticated', user_metadata: newUser.user_metadata } }
+    localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(session))
+    emitAuth('SIGNED_IN', session)
     return { data: { user: session.user, session }, error: null }
   },
 
   async updateUser({ password }: { password?: string }) {
-    const localSess = getLocalSession()
-    if (localSess?.user && password) {
+    if (!password) return { data: { user: cachedSession?.user || null }, error: null }
+    if (useLocalDevFallback && import.meta.env.DEV) {
       const users = getLocalUsers()
-      const idx = users.findIndex(u => u.id === localSess.user.id || u.email.toLowerCase() === localSess.user.email.toLowerCase())
+      const idx = users.findIndex(u => u.id === cachedSession?.user?.id)
       if (idx !== -1 && users[idx]) {
         users[idx].password = password
-        saveLocalUsers(users)
+        localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users))
       }
-      return { data: { user: localSess.user }, error: null }
+      return { data: { user: cachedSession?.user || null }, error: null }
     }
-    return rawSupabase.auth.updateUser({ password })
+    const token = getStoredToken()
+    const res = await fetch('/api/auth/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token || ''}` },
+      body: JSON.stringify({ password })
+    })
+    const json: any = await res.json().catch(() => ({}))
+    if (!res.ok) return { data: { user: null }, error: new Error(json.error || 'Update failed') }
+    return { data: { user: cachedSession?.user || null }, error: null }
   },
 
-  async resetPasswordForEmail(email: string, options?: any) {
-    if (!isOfflineMode) {
-      try {
-        const res = await rawSupabase.auth.resetPasswordForEmail(email, options)
-        if (!res.error) return res
-      } catch {
-        isOfflineMode = true
-      }
-    }
-    // In local fallback mode (dev only), reset password to the dev default
-    const users = getLocalUsers()
-    const target = users.find(u => u.email.toLowerCase() === email.trim().toLowerCase())
-    if (target) {
-      if (import.meta.env.DEV) target.password = LOCAL_DEFAULT_PASSWORD
-      saveLocalUsers(users)
-    }
-    return { data: {}, error: null }
+  async resetPasswordForEmail(_email: string, _options?: any) {
+    return { data: null, error: new Error('目前使用 Cloudflare D1 認證，請聯絡管理員協助重設密碼。') }
   },
 
   async signOut() {
-    setLocalSession(null, 'SIGNED_OUT')
-    if (!isOfflineMode) {
-      try {
-        await rawSupabase.auth.signOut()
-      } catch {
-        isOfflineMode = true
-      }
-    }
+    setStoredToken(null)
+    if (import.meta.env.DEV) localStorage.removeItem(LOCAL_SESSION_KEY)
+    emitAuth('SIGNED_OUT', null)
     return { error: null }
   },
 
   onAuthStateChange(callback: (event: string, session: any) => void) {
     authListeners.add(callback)
-    const sub = rawSupabase.auth.onAuthStateChange((event, session) => {
-      if (!getLocalSession()) {
-        callback(event, session)
-      }
-    })
     return {
       data: {
         subscription: {
           unsubscribe: () => {
             authListeners.delete(callback)
-            sub.data.subscription.unsubscribe()
           }
         }
       }
@@ -539,39 +423,98 @@ const hybridAuth = {
   }
 }
 
-function createMockChannel(name: string) {
+// ============================================================================
+// REALTIME POLLING CHANNEL FOR MESSAGES
+// ============================================================================
+
+function createChannel(name: string) {
+  const listeners: Array<{ event: string; table: string; cb: (payload: any) => void }> = []
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+  let knownIds = new Set<string>()
+  let initialized = false
+
+  const pollMessages = async () => {
+    if (document.hidden || useLocalDevFallback) return
+    try {
+      const res = await fetch('/api/db/messages?order=created_at.desc&limit=50')
+      if (!res.ok) return
+      const json: any = await res.json()
+      const rows: any[] = (json.data || []).slice().reverse()
+
+      if (!initialized) {
+        knownIds = new Set(rows.map(r => String(r.id)))
+        initialized = true
+        return
+      }
+
+      const currentIds = new Set(rows.map(r => String(r.id)))
+      for (const row of rows) {
+        if (!knownIds.has(String(row.id))) {
+          listeners
+            .filter(l => l.table === 'messages' && (l.event === 'INSERT' || l.event === '*'))
+            .forEach(l => l.cb({ new: row }))
+        }
+      }
+      for (const oldId of knownIds) {
+        if (!currentIds.has(oldId)) {
+          listeners
+            .filter(l => l.table === 'messages' && (l.event === 'DELETE' || l.event === '*'))
+            .forEach(l => l.cb({ old: { id: oldId } }))
+        }
+      }
+      knownIds = currentIds
+    } catch { /* ignore transient network error */ }
+  }
+
   const channelObj: any = {
     name,
-    on() { return channelObj },
+    on(_type: string, filter: any, cb: (payload: any) => void) {
+      if (filter?.table) {
+        listeners.push({ event: filter.event || '*', table: filter.table, cb })
+      }
+      return channelObj
+    },
     subscribe(cb?: (status: string) => void) {
+      if (name === 'public:messages' && !pollTimer) {
+        pollMessages()
+        pollTimer = setInterval(pollMessages, 4000)
+      }
       if (cb) setTimeout(() => cb('SUBSCRIBED'), 10)
       return channelObj
     },
     send() { return Promise.resolve('ok') },
-    unsubscribe() { return Promise.resolve('ok') }
+    unsubscribe() {
+      if (pollTimer) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+      return Promise.resolve('ok')
+    }
   }
   return channelObj
 }
 
+export async function wipeDatabaseFromClient(): Promise<{ ok: boolean; error?: string }> {
+  if (useLocalDevFallback && import.meta.env.DEV) {
+    const tables = ['messages', 'profiles', 'price_alerts', 'portfolio', 'virtual_accounts', 'virtual_portfolio', 'virtual_pending_orders', 'sports_predictions']
+    tables.forEach(t => localStorage.removeItem(STORAGE_PREFIX + t))
+    return { ok: true }
+  }
+  const token = getStoredToken()
+  const res = await fetch('/api/auth/admin-wipe', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token || ''}` }
+  })
+  const json: any = await res.json().catch(() => ({}))
+  return res.ok ? { ok: true } : { ok: false, error: json.error || 'Failed to wipe database' }
+}
+
 export const supabase = {
-  auth: hybridAuth,
-  from: (table: string) => createHybridFrom(table),
-  channel: (name: string, opts?: any) => {
-    if (isOfflineMode || getLocalSession()?.access_token?.startsWith('local-token-')) {
-      return createMockChannel(name)
-    }
-    try {
-      return rawSupabase.channel(name, opts)
-    } catch {
-      return createMockChannel(name)
-    }
-  },
+  auth: d1Auth,
+  from: (table: string) => new D1QueryBuilder(table),
+  channel: (name: string, _opts?: any) => createChannel(name),
   removeChannel: (ch: any) => {
-    if (!ch || isOfflineMode) return Promise.resolve('ok')
-    try {
-      return rawSupabase.removeChannel(ch)
-    } catch {
-      return Promise.resolve('ok')
-    }
+    if (ch && typeof ch.unsubscribe === 'function') return ch.unsubscribe()
+    return Promise.resolve('ok')
   }
 } as unknown as SupabaseClient
