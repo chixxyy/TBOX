@@ -6,6 +6,7 @@ interface PlayerStats {
   name: string
   team: string
   teamId: string
+  headshot?: string
   hitting?: any
   pitching?: any
   loading: boolean
@@ -32,8 +33,68 @@ export const useSportsStore = defineStore('sports', () => {
   const lastScoresFetchTime = ref<number>(0)
   const lastStandingsFetchTime = ref<number>(0)
 
+  // Resolve real player headshots via ESPN search API (MLB CDN currently serves generic silhouettes)
+  const resolveEspnHeadshots = async (playersMap: Record<string, PlayerStats>) => {
+    const HEADSHOT_CACHE_KEY = 'espn_mlb_headshots_v1'
+    const HEADSHOT_TTL = 7 * 24 * 60 * 60 * 1000
+    let headshotCache: Record<string, { url: string; ts: number }> = {}
+
+    try {
+      const raw = localStorage.getItem(HEADSHOT_CACHE_KEY)
+      if (raw) headshotCache = JSON.parse(raw)
+    } catch { /* ignore */ }
+
+    const now = Date.now()
+    const missingPlayers: PlayerStats[] = []
+
+    for (const id of Object.keys(playersMap)) {
+      const p = playersMap[id]
+      if (!p) continue
+      const cached = headshotCache[id]
+      if (cached && now - cached.ts < HEADSHOT_TTL && cached.url) {
+        p.headshot = cached.url
+      } else if (!p.headshot) {
+        missingPlayers.push(p)
+      }
+    }
+
+    if (missingPlayers.length === 0) {
+      playersById.value = { ...playersMap }
+      return
+    }
+
+    // Apply any cached hits immediately
+    playersById.value = { ...playersMap }
+
+    const chunkSize = 8
+    for (let i = 0; i < missingPlayers.length; i += chunkSize) {
+      const chunk = missingPlayers.slice(i, i + chunkSize)
+      await Promise.all(chunk.map(async (p) => {
+        try {
+          const res = await fetch(`https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(p.name)}&limit=3&type=player&sport=baseball`)
+          const data = await res.json()
+          const match = (data.items || []).find((item: any) => item.league === 'mlb' || item.sport === 'baseball')
+          if (match?.id) {
+            const url = `https://a.espncdn.com/combiner/i?img=/i/headshots/mlb/players/full/${match.id}.png&w=160&h=160&scale=crop`
+            p.headshot = url
+            headshotCache[p.id] = { url, ts: Date.now() }
+          }
+        } catch { /* fallback handled in template */ }
+      }))
+      playersById.value = { ...playersMap }
+    }
+
+    try {
+      localStorage.setItem(HEADSHOT_CACHE_KEY, JSON.stringify(headshotCache))
+    } catch { /* ignore */ }
+  }
+
   const initTrackedPlayers = async (): Promise<boolean> => {
-    if (playerIds.value.length > 0) return true;
+    if (playerIds.value.length > 0) {
+      const needsHeadshots = playerIds.value.some(id => !playersById.value[id]?.headshot)
+      if (needsHeadshots) resolveEspnHeadshots(playersById.value)
+      return true;
+    }
     
     try {
       const CACHE_KEY = 'mlb_players_with_stats_v3';
@@ -45,6 +106,7 @@ export const useSportsStore = defineStore('sports', () => {
         if (Date.now() - timestamp < CACHE_TTL && ids && ids.length > 0) {
           playersById.value = byId || {};
           playerIds.value = ids || [];
+          resolveEspnHeadshots(playersById.value);
           return true; // Loaded from cache
         }
       }
@@ -120,6 +182,7 @@ export const useSportsStore = defineStore('sports', () => {
       
       playersById.value = newPlayersById;
       playerIds.value = newPlayerIds;
+      resolveEspnHeadshots(newPlayersById);
       return false; // Indicates stats need to be fetched
     } catch (error) {
       console.error('Failed to init tracked players:', error);

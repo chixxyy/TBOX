@@ -340,7 +340,7 @@ const confirmUpdatePassword = async () => {
                 <div v-if="isAdmin" class="pt-6 border-t border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-red-950/20 border border-red-500/20 rounded-2xl p-6">
                   <div>
                     <h4 class="text-xs font-black text-red-400 uppercase tracking-widest mb-1">管理員專用：重置全站用戶資料庫</h4>
-                    <p class="text-xs text-slate-400">一鍵清空所有留言、持倉、掛單與預測紀錄，並恢復預設 Admin 帳號 (admin1234)。</p>
+                    <p class="text-xs text-slate-400">一鍵清空所有留言、持倉、掛單與預測紀錄，並恢復預設 Admin 帳號。</p>
                   </div>
                   <button @click="handleWipeDatabase" class="px-5 py-3 bg-red-600 hover:bg-red-500 text-white font-black text-xs rounded-xl tracking-widest uppercase transition-all shrink-0 shadow-lg shadow-red-600/20 active:scale-95 cursor-pointer">
                     清空資料庫

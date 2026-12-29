@@ -19,6 +19,15 @@ interface Game {
   bookmakers: Bookmaker[]
 }
 
+const getPlayerFallbackAvatar = (name: string) =>
+  `https://ui-avatars.com/api/?name=${encodeURIComponent(name || 'P')}&background=1e293b&color=fff&bold=true`
+
+const onPlayerAvatarError = (e: Event, name: string) => {
+  const img = e.target as HTMLImageElement
+  const fallback = getPlayerFallbackAvatar(name)
+  if (img.src !== fallback) img.src = fallback
+}
+
 // ── MLB logo map (ESPN CDN) ──
 const espnMlbMap: Record<string, string> = {
   "Arizona Diamondbacks": "ari", "Atlanta Braves": "atl", "Baltimore Orioles": "bal",
@@ -1020,7 +1029,7 @@ onUnmounted(() => {
                 <div class="absolute inset-0 bg-gradient-to-br from-blue-500/5 to-transparent opacity-50 pointer-events-none"></div>
                 
                 <div class="flex items-center p-4 border-b border-slate-800/80">
-                  <img :src="`https://img.mlbstatic.com/mlb-photos/image/upload/d_people:generic:headshot:67:current.png/w_213,q_auto:best/v1/people/${player.id}/headshot/67/current`" class="w-14 h-14 rounded-full bg-slate-800 border-2 border-slate-700 object-cover mr-4 group-hover:border-blue-500/50 transition-colors" />
+                  <img :src="player.headshot || getPlayerFallbackAvatar(player.name)" @error="onPlayerAvatarError($event, player.name)" class="w-14 h-14 rounded-full bg-slate-800 border-2 border-slate-700 object-cover mr-4 group-hover:border-blue-500/50 transition-colors" />
                   <div class="flex-1 flex flex-col sm:flex-row sm:items-center justify-between mr-2">
                     <div>
                       <h3 class="text-white font-bold">{{ player.name }}</h3>

@@ -24,10 +24,16 @@ interface LocalUser {
   }
 }
 
+// Dev-only password: in production builds this is a random value nobody knows,
+// so the seeded local admins can't be logged into from a deployed site.
+const LOCAL_DEFAULT_PASSWORD: string = import.meta.env.DEV
+  ? 'admin1234'
+  : (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Math.random()))
+
 const DEFAULT_ADMIN: LocalUser = {
   id: '00000000-0000-4000-a000-000000000001',
   email: 'a27976566@gmail.com',
-  password: 'admin1234',
+  password: LOCAL_DEFAULT_PASSWORD,
   user_metadata: {
     full_name: 'Admin',
     nickname: 'Admin',
@@ -38,7 +44,7 @@ const DEFAULT_ADMIN: LocalUser = {
 const SECONDARY_ADMIN: LocalUser = {
   id: '00000000-0000-4000-a000-000000000002',
   email: 'admin@tradingbox.com',
-  password: 'admin1234',
+  password: LOCAL_DEFAULT_PASSWORD,
   user_metadata: {
     full_name: 'Admin',
     nickname: 'Admin',
@@ -491,11 +497,11 @@ const hybridAuth = {
         isOfflineMode = true
       }
     }
-    // In local fallback mode, reset password directly to admin1234
+    // In local fallback mode (dev only), reset password to the dev default
     const users = getLocalUsers()
     const target = users.find(u => u.email.toLowerCase() === email.trim().toLowerCase())
     if (target) {
-      target.password = 'admin1234'
+      if (import.meta.env.DEV) target.password = LOCAL_DEFAULT_PASSWORD
       saveLocalUsers(users)
     }
     return { data: {}, error: null }
