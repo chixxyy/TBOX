@@ -11,6 +11,8 @@ import {
   updatePriceAlertTriggered,
   marketPrices,
   portfolio,
+  usePortfolioStore,
+  initialAssets,
   playerIds,
   type Mover
 } from '../stores'
@@ -482,65 +484,109 @@ async function syncMovers() {
   }
 }
 
-let newsTimer: any, moversTimer: any
+const portfolioStore = usePortfolioStore()
+const initialCryptoSymbols = new Set(
+  initialAssets.filter(a => a.type === 'crypto').map(a => a.symbol)
+)
+
+const formatPrice = (priceStr: string) => {
+  const p = parseFloat(priceStr)
+  if (p < 1) return p.toFixed(4)
+  if (p < 10) return p.toFixed(3)
+  return p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+let newsTimer: ReturnType<typeof setInterval> | null = null
+let moversTimer: ReturnType<typeof setInterval> | null = null
+let stockSyncTimer: ReturnType<typeof setInterval> | null = null
+let bdiTimer: ReturnType<typeof setInterval> | null = null
+let earningsIntervalTimer: ReturnType<typeof setInterval> | null = null
+let earningsDelayTimeout: ReturnType<typeof setTimeout> | null = null
+let alertWsReconnectTimeout: ReturnType<typeof setTimeout> | null = null
 let alertWs: WebSocket | null = null
 
 function connectAlertMonitor() {
-  if (alertWs) alertWs.close()
+  if (alertWs) {
+    alertWs.onclose = null
+    alertWs.close()
+    alertWs = null
+  }
   alertWs = new WebSocket('wss://stream.binance.com:9443/ws/!miniTicker@arr')
   
   alertWs.onmessage = (event) => {
-    const data = JSON.parse(event.data)
-    if (!Array.isArray(data)) return
-    
-    const prices: Record<string, number> = {}
-    for (const d of data) {
-      const sym = d.s
-      const p = parseFloat(d.c)
-      prices[sym] = p
+    try {
+      const data = JSON.parse(event.data)
+      if (!Array.isArray(data)) return
       
-      // Global Price Sync for Alerts & Portfolio
-      if (portfolio.value.some(i => i.symbol === sym) || priceAlerts.value.some(a => a.symbol === sym)) {
-        if (!marketPrices.value[sym]) {
-          marketPrices.value[sym] = {
-            price: p.toString(),
-            change: '0%',
-            up: true,
-            rawPrice: p
+      // Pre-compute tracked symbols set once per batch instead of .some() per ticker
+      const trackedSet = new Set<string>(initialCryptoSymbols)
+      portfolio.value.forEach(i => trackedSet.add(i.symbol))
+      portfolioStore.virtualPortfolio.forEach(i => trackedSet.add(i.symbol))
+      portfolioStore.virtualPendingOrders.forEach(o => trackedSet.add(o.symbol))
+      priceAlerts.value.forEach(a => trackedSet.add(a.symbol.replace('/', '').toUpperCase()))
+
+      const prices: Record<string, number> = {}
+      for (const d of data) {
+        const sym = d.s
+        const p = parseFloat(d.c)
+        prices[sym] = p
+        
+        // Global Price Sync for Tracked Assets, Alerts & Virtual/Real Portfolio
+        if (trackedSet.has(sym)) {
+          const openPrice = parseFloat(d.o)
+          const changePct = openPrice > 0 ? ((p - openPrice) / openPrice) * 100 : 0
+          const formattedPrice = formatPrice(d.c)
+          const formattedChange = `${changePct > 0 ? '+' : ''}${changePct.toFixed(2)}%`
+          const isUp = changePct >= 0
+
+          const existing = marketPrices.value[sym]
+          if (!existing) {
+            marketPrices.value[sym] = {
+              price: formattedPrice,
+              change: formattedChange,
+              up: isUp,
+              rawPrice: p
+            }
+          } else if (existing.rawPrice !== p) {
+            existing.rawPrice = p
+            existing.price = formattedPrice
+            existing.change = formattedChange
+            existing.up = isUp
           }
-        } else {
-          marketPrices.value[sym].rawPrice = p
         }
       }
+
+      priceAlerts.value.forEach(alert => {
+        if (alert.triggered) return
+        
+        const normalizedSymbol = alert.symbol.replace('/', '').toUpperCase()
+        const currentPrice = prices[normalizedSymbol]
+        if (!currentPrice) return
+
+        let isTriggered = false
+        if (alert.condition === 'above' && currentPrice >= alert.targetPrice) isTriggered = true
+        if (alert.condition === 'below' && currentPrice <= alert.targetPrice) isTriggered = true
+
+        if (isTriggered) {
+          alert.triggered = true
+          if (isNotificationsEnabled.value) {
+            sendDesktopNotification(
+              '🔔 到價提醒觸發',
+              `${alert.symbol} 已達到設定價格 ${alert.targetPrice} (目前: ${currentPrice})`
+            )
+          }
+          showToast('🔔 到價提醒觸發', `${alert.symbol} 已達到設定價格 ${alert.targetPrice} (目前: ${currentPrice})`)
+          updatePriceAlertTriggered(alert.id)
+        }
+      })
+    } catch (e) {
+      // Ignore malformed frames
     }
-
-    priceAlerts.value.forEach(alert => {
-      if (alert.triggered) return
-      
-      const normalizedSymbol = alert.symbol.replace('/', '').toUpperCase()
-      const currentPrice = prices[normalizedSymbol]
-      if (!currentPrice) return
-
-      let isTriggered = false
-      if (alert.condition === 'above' && currentPrice >= alert.targetPrice) isTriggered = true
-      if (alert.condition === 'below' && currentPrice <= alert.targetPrice) isTriggered = true
-
-      if (isTriggered) {
-        alert.triggered = true
-        if (isNotificationsEnabled.value) {
-          sendDesktopNotification(
-            '🔔 到價提醒觸發',
-            `${alert.symbol} 已達到設定價格 ${alert.targetPrice} (目前: ${currentPrice})`
-          )
-        }
-        showToast('🔔 到價提醒觸發', `${alert.symbol} 已達到設定價格 ${alert.targetPrice} (目前: ${currentPrice})`)
-        updatePriceAlertTriggered(alert.id)
-      }
-    })
   }
 
   alertWs.onclose = () => {
-    setTimeout(connectAlertMonitor, 5000)
+    if (alertWsReconnectTimeout) clearTimeout(alertWsReconnectTimeout)
+    alertWsReconnectTimeout = setTimeout(connectAlertMonitor, 5000)
   }
 }
 
@@ -668,21 +714,29 @@ onMounted(() => {
   
   newsTimer = setInterval(syncNews, 30000)
   moversTimer = setInterval(syncMovers, 10000)
-  setInterval(syncPortfolioStockPrices, 60000) // Every minute
-  setInterval(fetchBdiData, 300000) // Every 5 minutes
+  stockSyncTimer = setInterval(syncPortfolioStockPrices, 60000) // Every minute
+  bdiTimer = setInterval(fetchBdiData, 300000) // Every 5 minutes
 
   // Earnings Check: wait 15 seconds after app mount to avoid initial slowdown
-  setTimeout(() => {
+  earningsDelayTimeout = setTimeout(() => {
     checkEarningsAlerts()
   }, 15000)
   // Check every 6 hours
-  setInterval(checkEarningsAlerts, 6 * 60 * 60 * 1000)
+  earningsIntervalTimer = setInterval(checkEarningsAlerts, 6 * 60 * 60 * 1000)
 })
 
 onUnmounted(() => {
-  clearInterval(newsTimer)
-  clearInterval(moversTimer)
-  if (alertWs) alertWs.close()
+  if (newsTimer) clearInterval(newsTimer)
+  if (moversTimer) clearInterval(moversTimer)
+  if (stockSyncTimer) clearInterval(stockSyncTimer)
+  if (bdiTimer) clearInterval(bdiTimer)
+  if (earningsIntervalTimer) clearInterval(earningsIntervalTimer)
+  if (earningsDelayTimeout) clearTimeout(earningsDelayTimeout)
+  if (alertWsReconnectTimeout) clearTimeout(alertWsReconnectTimeout)
+  if (alertWs) {
+    alertWs.onclose = null
+    alertWs.close()
+  }
 })
 </script>
 <template><div style="display:none"></div></template>

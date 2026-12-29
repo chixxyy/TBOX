@@ -42,40 +42,43 @@ export const useChatStore = defineStore('chat', () => {
       chatChannel = null
     }
 
-    chatLoading.value = true
-    try {
-      const { data: { session } } = await supabase.auth.getSession()
+    // Register auth state listener immediately BEFORE any async network awaits
+    supabase.auth.onAuthStateChange(async (_event, session) => {
       authStore.chatSession = session
       if (session?.user.id) {
-        await authStore.fetchUserProfile(session.user.id)
-        await portfolioStore.fetchPortfolio(session.user.id)
+        authStore.fetchUserProfile(session.user.id)
+        portfolioStore.fetchPriceAlerts(session.user.id)
+        portfolioStore.fetchPortfolio(session.user.id)
         await portfolioStore.loadSupabaseVirtualData(session.user.id)
         await sportsPredictionsStore.fetchPredictions(session.user.id)
         authStore.initSessionSync(session.user.id)
+      } else {
+        authStore.userProfile = null
+        portfolioStore.priceAlerts = []
+        portfolioStore.portfolio = []
+        portfolioStore.clearVirtualData()
+        sportsPredictionsStore.clearPredictions()
+      }
+    })
+
+    chatLoading.value = true
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      // Avoid overwriting a freshly logged-in session if user signed in while getSession was awaiting
+      const activeSession = authStore.chatSession || session
+      authStore.chatSession = activeSession
+      if (activeSession?.user.id) {
+        await authStore.fetchUserProfile(activeSession.user.id)
+        await portfolioStore.fetchPortfolio(activeSession.user.id)
+        await portfolioStore.loadSupabaseVirtualData(activeSession.user.id)
+        await sportsPredictionsStore.fetchPredictions(activeSession.user.id)
+        authStore.initSessionSync(activeSession.user.id)
       } else {
         authStore.userProfile = null
         portfolioStore.portfolio = []
         portfolioStore.clearVirtualData()
         sportsPredictionsStore.clearPredictions()
       }
-
-      supabase.auth.onAuthStateChange(async (_event, session) => {
-        authStore.chatSession = session
-        if (session?.user.id) {
-          authStore.fetchUserProfile(session.user.id)
-          portfolioStore.fetchPriceAlerts(session.user.id)
-          portfolioStore.fetchPortfolio(session.user.id)
-          await portfolioStore.loadSupabaseVirtualData(session.user.id)
-          await sportsPredictionsStore.fetchPredictions(session.user.id)
-          authStore.initSessionSync(session.user.id)
-        } else {
-          authStore.userProfile = null
-          portfolioStore.priceAlerts = []
-          portfolioStore.portfolio = []
-          portfolioStore.clearVirtualData()
-          sportsPredictionsStore.clearPredictions()
-        }
-      })
 
       const { data: msgs, error: msgsError } = await supabase
         .from('messages')

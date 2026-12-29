@@ -21,7 +21,18 @@ const confirmNewPassword = ref('')
 const showPasswordConfirm = ref(false)
 const windowWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1200)
 
-import { supabase } from '../services/supabase'
+import { supabase, wipeLocalDatabase } from '../services/supabase'
+import { isAdmin, usePortfolioStore, useSportsPredictionsStore, useChatStore } from '../stores'
+
+const handleWipeDatabase = () => {
+  wipeLocalDatabase()
+  usePortfolioStore().portfolio = []
+  usePortfolioStore().priceAlerts = []
+  usePortfolioStore().clearVirtualData()
+  useSportsPredictionsStore().clearPredictions()
+  useChatStore().chatMessages = []
+  showToast('資料庫已清空', '所有用戶紀錄、持倉、預測與討論區留言已徹底重置，並保留預設 Admin 帳號。')
+}
 
 const avatarColors = [
   { name: 'Blue', hex: '3b82f6' },
@@ -323,6 +334,17 @@ const confirmUpdatePassword = async () => {
                     <label class="block text-xs font-bold text-slate-500 uppercase tracking-[0.2em] ml-1">再次確認新密碼</label>
                     <input v-model="confirmNewPassword" type="password" placeholder="請確認輸入正確" class="w-full bg-slate-950/50 border border-white/10 rounded-2xl px-6 py-4 md:py-5 text-white focus:outline-none focus:border-orange-500/50 transition-all text-base md:text-lg font-bold placeholder:text-slate-800" />
                   </div>
+                </div>
+
+                <!-- Admin Database Wipe Control -->
+                <div v-if="isAdmin" class="pt-6 border-t border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-red-950/20 border border-red-500/20 rounded-2xl p-6">
+                  <div>
+                    <h4 class="text-xs font-black text-red-400 uppercase tracking-widest mb-1">管理員專用：重置全站用戶資料庫</h4>
+                    <p class="text-xs text-slate-400">一鍵清空所有留言、持倉、掛單與預測紀錄，並恢復預設 Admin 帳號 (admin1234)。</p>
+                  </div>
+                  <button @click="handleWipeDatabase" class="px-5 py-3 bg-red-600 hover:bg-red-500 text-white font-black text-xs rounded-xl tracking-widest uppercase transition-all shrink-0 shadow-lg shadow-red-600/20 active:scale-95 cursor-pointer">
+                    清空資料庫
+                  </button>
                 </div>
               </div>
             </div>

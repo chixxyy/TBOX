@@ -15,14 +15,18 @@ interface Asset {
   isIndex?: boolean
 }
 
-// Initial state with top pairs (Mapped from global store)
-const assets = ref<Asset[]>(initialAssets.map(a => ({
-  ...a,
-  price: '---',
-  change: '---',
-  up: true,
-  rawPrice: 0
-})) as Asset[])
+// Initial state with top pairs (Hydrated immediately from global marketPrices if available)
+const assets = ref<Asset[]>(initialAssets.map(a => {
+  const cached = marketPrices.value[a.symbol]
+  return {
+    ...a,
+    price: cached?.price || '---',
+    change: cached?.change || '---',
+    up: cached?.up ?? true,
+    rawPrice: cached?.rawPrice || 0,
+    prevClose: cached?.prevClose
+  }
+}) as Asset[])
 
 const filter = ref('')
 const activeFilterIndex = ref(0)
@@ -358,10 +362,20 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (wsBinance) wsBinance.close()
-  if (wsFinnhub) wsFinnhub.close()
+  if (wsBinance) {
+    wsBinance.onclose = null
+    wsBinance.close()
+  }
+  if (wsFinnhub) {
+    wsFinnhub.onclose = null
+    wsFinnhub.close()
+  }
   if (reconnectTimerBinance) clearTimeout(reconnectTimerBinance)
   if (reconnectTimerFinnhub) clearTimeout(reconnectTimerFinnhub)
+  if (stockPollingTimer) {
+    clearInterval(stockPollingTimer)
+    stockPollingTimer = null
+  }
 })
 
 const formatSymbolDisplay = (symbol: string) => symbol.replace('USDT', '/USDT').replace('^', '').replace('.B', '')

@@ -1,4 +1,3 @@
-```
 <script setup lang="ts">
 import { ref } from 'vue'
 import { supabase } from '../services/supabase'
@@ -6,8 +5,29 @@ import {
   showToast, 
   handleLoginSuccess, 
   isKickedOut,
-  isForgotPassword
+  isForgotPassword,
+  chatSession,
+  useAuthStore,
+  usePortfolioStore,
+  useSportsPredictionsStore
 } from '../stores'
+
+const authStore = useAuthStore()
+const portfolioStore = usePortfolioStore()
+const sportsPredictionsStore = useSportsPredictionsStore()
+
+const syncAuthenticatedSession = async (session: any) => {
+  if (!session?.user?.id) return
+  chatSession.value = session
+  await Promise.all([
+    authStore.fetchUserProfile(session.user.id),
+    portfolioStore.fetchPortfolio(session.user.id),
+    portfolioStore.fetchPriceAlerts(session.user.id),
+    portfolioStore.loadSupabaseVirtualData(session.user.id),
+    sportsPredictionsStore.fetchPredictions(session.user.id)
+  ])
+  authStore.initSessionSync(session.user.id)
+}
 
 const isRegister = ref(false)
 const email = ref('')
@@ -87,7 +107,7 @@ const handleAuth = async () => {
   loading.value = true
   try {
     if (isRegister.value) {
-      const { error } = await supabase.auth.signUp({
+      const { data, error } = await supabase.auth.signUp({
         email: email.value,
         password: password.value,
         options: {
@@ -98,15 +118,25 @@ const handleAuth = async () => {
         }
       })
       if (error) throw error
-      showToast('註冊成功', '請至信箱查收驗證信或直接登入', true)
-      isRegister.value = false
+      if (data?.session) {
+        await syncAuthenticatedSession(data.session)
+        showToast('註冊並登入成功', '歡迎加入 TradingBox', true)
+        handleLoginSuccess()
+      } else {
+        showToast('註冊成功', '請至信箱查收驗證信或直接登入', true)
+        isRegister.value = false
+      }
     } else {
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: email.value,
         password: password.value
       })
       if (error) throw error
       
+      if (data?.session) {
+        await syncAuthenticatedSession(data.session)
+      }
+
       // Handle Remember Me
       if (rememberMe.value) {
         localStorage.setItem('tbox_remembered_email', email.value)

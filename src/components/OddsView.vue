@@ -710,10 +710,10 @@ const scheduleNextScoreFetch = () => {
 
 const fetchAll = async () => {
   await Promise.all([
-    fetchOddsOnly(), 
     fetchScoresOnly(),
     fetchStandings()
   ])
+  await fetchOddsOnly()
 }
 
 const fetchStandings = async () => {
@@ -750,16 +750,42 @@ const fetchStandings = async () => {
   }
 }
 
-// Predict season progress dynamically based on current date
+// Predict season progress dynamically based on actual standings games played or calendar fallback
 const getSeasonProgress = (league: 'MLB' | 'NBA') => {
   const now = new Date()
   const year = now.getFullYear()
+  const month = now.getMonth() // 0-indexed (0 = Jan, 9 = Oct, 10 = Nov)
   
   if (league === 'NBA') {
-    // Dynamic NBA Logic: Previous Year Oct to Current Year April
-    const start = new Date(year - 1, 9, 21).getTime()
-    const end = new Date(year, 3, 12).getTime()
-    const playoffEnd = new Date(year, 5, 20).getTime() // Playoffs end around mid-June
+    // 1. If we have live ESPN standings, calculate actual max games played (wins + losses)
+    if (nbaStandings.value && nbaStandings.value.length > 0) {
+      let maxPlayed = 0
+      for (const conf of nbaStandings.value) {
+        for (const entry of conf?.standings?.entries || []) {
+          const w = Number(entry.stats?.find((s: any) => s.name === 'wins')?.value || 0)
+          const l = Number(entry.stats?.find((s: any) => s.name === 'losses')?.value || 0)
+          if (w + l > maxPlayed) maxPlayed = w + l
+        }
+      }
+      if (maxPlayed > 0) {
+        let status = '例行賽'
+        if (maxPlayed >= 82) {
+          status = (month >= 3 && month <= 5) ? '季後賽' : '休賽季'
+        } else if (maxPlayed >= 75) {
+          status = '例行賽末段'
+        }
+        return { played: Math.min(maxPlayed, 82), total: 82, status }
+      }
+    }
+
+    // 2. Calendar fallback: NBA season spans Oct (month 9) -> Apr (month 3) of next year
+    const isNewSeasonFall = month >= 9 // Oct, Nov, Dec belong to the new season starting in current year
+    const startYear = isNewSeasonFall ? year : year - 1
+    const endYear = isNewSeasonFall ? year + 1 : year
+
+    const start = new Date(startYear, 9, 21).getTime()
+    const end = new Date(endYear, 3, 13).getTime()
+    const playoffEnd = new Date(endYear, 5, 22).getTime() // Playoffs end around late June
     
     if (now.getTime() > playoffEnd) return { played: 82, total: 82, status: '休賽季' }
     if (now.getTime() > end) return { played: 82, total: 82, status: '季後賽' }
@@ -767,14 +793,30 @@ const getSeasonProgress = (league: 'MLB' | 'NBA') => {
     
     const totalDays = (end - start) / (1000 * 3600 * 24)
     const currentDays = (now.getTime() - start) / (1000 * 3600 * 24)
-    let played = Math.round((currentDays / totalDays) * 82)
+    const played = Math.max(1, Math.round((currentDays / totalDays) * 82))
     let status = '例行賽'
-    if (played >= 78) status = '例行賽末段'
+    if (played >= 75) status = '例行賽末段'
     return { played: Math.min(played, 82), total: 82, status }
   } else {
-    // Dynamic MLB Logic: Current Year March to Sep
+    // 1. Live MLB standings games played check
+    if (mlbStandings.value && mlbStandings.value.length > 0 && month >= 2 && month <= 10) {
+      let maxPlayed = 0
+      for (const lg of mlbStandings.value) {
+        for (const entry of lg?.standings?.entries || []) {
+          const w = Number(entry.stats?.find((s: any) => s.name === 'wins')?.value || 0)
+          const l = Number(entry.stats?.find((s: any) => s.name === 'losses')?.value || 0)
+          if (w + l > maxPlayed) maxPlayed = w + l
+        }
+      }
+      if (maxPlayed > 0 && maxPlayed < 162) {
+        const status = maxPlayed >= 150 ? '例行賽末段' : '例行賽'
+        return { played: maxPlayed, total: 162, status }
+      }
+    }
+
+    // 2. Dynamic MLB Logic: Current Year March to Sep
     const start = new Date(year, 2, 26).getTime()
-    const end = new Date(year, 8, 27).getTime()
+    const end = new Date(year, 8, 28).getTime()
     const playoffEnd = new Date(year, 10, 5).getTime() // Playoffs end around early November
     
     if (now.getTime() > playoffEnd) return { played: 162, total: 162, status: '休賽季' }
@@ -783,7 +825,7 @@ const getSeasonProgress = (league: 'MLB' | 'NBA') => {
     
     const totalDays = (end - start) / (1000 * 3600 * 24)
     const currentDays = (now.getTime() - start) / (1000 * 3600 * 24)
-    let played = Math.round((currentDays / totalDays) * 162)
+    const played = Math.round((currentDays / totalDays) * 162)
     let status = '例行賽'
     if (played >= 155) status = '例行賽末段'
     return { played: Math.max(1, Math.min(played, 162)), total: 162, status }
