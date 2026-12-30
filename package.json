@@ -10,7 +10,6 @@
     "check": "knip && jscpd src"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.100.0",
     "@tailwindcss/vite": "^4.2.1",
     "@vueuse/core": "^14.2.1",
     "globe.gl": "^2.46.2",

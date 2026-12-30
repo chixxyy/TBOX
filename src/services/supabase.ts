@@ -1,5 +1,3 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
-
 // ============================================================================
 // CLOUDFLARE D1 ADAPTER (with DEV-only localStorage fallback for `vite dev`)
 // ============================================================================
@@ -579,4 +577,4 @@ export const supabase = {
     if (ch && typeof ch.unsubscribe === 'function') return ch.unsubscribe()
     return Promise.resolve('ok')
   }
-} as unknown as SupabaseClient
+}

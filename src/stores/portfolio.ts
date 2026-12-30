@@ -168,7 +168,7 @@ export const usePortfolioStore = defineStore('portfolio', () => {
     }
 
     if (alerts) {
-      priceAlerts.value = alerts.map(a => ({
+      priceAlerts.value = alerts.map((a: any) => ({
         id: a.id,
         symbol: a.symbol,
         targetPrice: Number(a.target_price),
