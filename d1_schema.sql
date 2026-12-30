@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT DEFAULT (datetime('now')) NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id);
 
 CREATE TABLE IF NOT EXISTS price_alerts (
   id TEXT PRIMARY KEY,
@@ -64,6 +65,7 @@ CREATE TABLE IF NOT EXISTS virtual_portfolio (
   created_at TEXT DEFAULT (datetime('now')) NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_vport_user ON virtual_portfolio(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vport_user_symbol ON virtual_portfolio(user_id, symbol);
 
 CREATE TABLE IF NOT EXISTS virtual_pending_orders (
   id TEXT PRIMARY KEY,

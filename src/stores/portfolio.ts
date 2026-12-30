@@ -1,7 +1,7 @@
 import { ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useStorage, useThrottleFn } from '@vueuse/core'
-import { supabase } from '../services/supabase'
+import { supabase, callTradeApi } from '../services/supabase'
 import { useMarketStore } from './market'
 import { useToastStore } from './toast'
 import { useAuthStore } from './auth'
@@ -206,16 +206,7 @@ export const usePortfolioStore = defineStore('portfolio', () => {
       .maybeSingle()
 
     if (!cashErr) {
-      if (cashData) {
-        virtualCash.value = Number(cashData.cash)
-      } else {
-        const { error: insErr } = await supabase
-          .from('virtual_accounts')
-          .insert({ user_id: userId, cash: 100000.00 })
-        if (!insErr) {
-          virtualCash.value = 100000
-        }
-      }
+      virtualCash.value = cashData ? Number(cashData.cash) : 100000
     }
 
     // 2. Fetch Portfolio Holdings
@@ -271,6 +262,48 @@ export const usePortfolioStore = defineStore('portfolio', () => {
     }
   }, { immediate: true })
 
+  const syncHoldingState = (symbol: string, holding: PortfolioItem | null) => {
+    const upperSymbol = symbol.toUpperCase()
+    const idx = virtualPortfolio.value.findIndex(item => item.symbol === upperSymbol)
+    if (!holding) {
+      if (idx !== -1) virtualPortfolio.value.splice(idx, 1)
+      return
+    }
+    if (idx !== -1) {
+      virtualPortfolio.value[idx] = holding
+    } else {
+      virtualPortfolio.value.push(holding)
+    }
+  }
+
+  const creditLocalHolding = (symbol: string, amount: number, price: number) => {
+    const upperSymbol = symbol.toUpperCase()
+    const existing = virtualPortfolio.value.find(item => item.symbol === upperSymbol)
+    if (existing) {
+      const totalAmount = existing.amount + amount
+      existing.entryPrice = (existing.entryPrice * existing.amount + price * amount) / totalAmount
+      existing.amount = totalAmount
+    } else {
+      virtualPortfolio.value.push({
+        id: Math.random().toString(36).substring(2, 11),
+        symbol: upperSymbol,
+        amount,
+        entryPrice: price
+      })
+    }
+  }
+
+  const debitLocalHolding = (symbol: string, amount: number) => {
+    const upperSymbol = symbol.toUpperCase()
+    const existing = virtualPortfolio.value.find(item => item.symbol === upperSymbol)
+    if (!existing) return
+    if (existing.amount <= amount + 1e-9) {
+      virtualPortfolio.value = virtualPortfolio.value.filter(item => item.symbol !== upperSymbol)
+    } else {
+      existing.amount -= amount
+    }
+  }
+
   // Track orders currently being processed to prevent double-fill race conditions
   const processingOrderIds = new Set<string>()
   let isCheckingOrders = false
@@ -288,90 +321,40 @@ export const usePortfolioStore = defineStore('portfolio', () => {
         if (processingOrderIds.has(order.id)) continue
 
         const market = marketStore.marketPrices[order.symbol]
-        if (!market || market.rawPrice === 0) {
-          continue
-        }
+        if (!market || market.rawPrice === 0) continue
 
         const currentPriceVal = market.rawPrice
+        const isBuyFill = order.type === 'buy' && currentPriceVal <= order.limitPrice
+        const isSellFill = order.type === 'sell' && currentPriceVal >= order.limitPrice
+        if (!isBuyFill && !isSellFill) continue
 
-        if (order.type === 'buy' && currentPriceVal <= order.limitPrice) {
-          processingOrderIds.add(order.id)
-
+        processingOrderIds.add(order.id)
+        try {
           if (currentUserId.value !== 'GUEST') {
-            const { error: delErr } = await supabase
-              .from('virtual_pending_orders')
-              .delete()
-              .eq('id', order.id)
-            if (delErr) {
-              processingOrderIds.delete(order.id)
-              continue
-            }
-
-            const upperSymbol = order.symbol.toUpperCase()
-            const existing = virtualPortfolio.value.find(item => item.symbol === upperSymbol)
-            if (existing) {
-              const totalAmount = existing.amount + order.amount
-              const averagePrice = ((existing.entryPrice * existing.amount) + (order.limitPrice * order.amount)) / totalAmount
-              await supabase
-                .from('virtual_portfolio')
-                .update({ amount: totalAmount, entry_price: averagePrice })
-                .eq('user_id', currentUserId.value)
-                .eq('symbol', upperSymbol)
+            const res = await callTradeApi<{ orderId: string; cash?: number; holding?: PortfolioItem | null }>(
+              'fill-order',
+              { orderId: order.id }
+            )
+            if (res.error) continue
+            if (!res.fallback && res.data) {
+              if (res.data.cash !== undefined) virtualCash.value = Number(res.data.cash)
+              if (res.data.holding !== undefined) syncHoldingState(order.symbol, res.data.holding)
             } else {
-              await supabase
-                .from('virtual_portfolio')
-                .insert({
-                  user_id: currentUserId.value,
-                  symbol: upperSymbol,
-                  amount: order.amount,
-                  entry_price: order.limitPrice
-                })
+              if (isBuyFill) creditLocalHolding(order.symbol, order.amount, order.limitPrice)
+              else virtualCash.value += order.amount * order.limitPrice
             }
-          }
-
-          const upperSymbol = order.symbol.toUpperCase()
-          const existing = virtualPortfolio.value.find(item => item.symbol === upperSymbol)
-          if (existing) {
-            const totalAmount = existing.amount + order.amount
-            const averagePrice = ((existing.entryPrice * existing.amount) + (order.limitPrice * order.amount)) / totalAmount
-            existing.amount = totalAmount
-            existing.entryPrice = averagePrice
           } else {
-            virtualPortfolio.value.push({
-              id: Math.random().toString(36).substring(2, 11),
-              symbol: upperSymbol,
-              amount: order.amount,
-              entryPrice: order.limitPrice
-            })
-          }
-          triggeredIds.add(order.id)
-          processingOrderIds.delete(order.id)
-          toastStore.showToast('限價買入成功', `已以價格 $${order.limitPrice} 買入 ${order.amount} 單位 ${order.symbol}`)
-        } else if (order.type === 'sell' && currentPriceVal >= order.limitPrice) {
-          processingOrderIds.add(order.id)
-          const revenue = order.amount * order.limitPrice
-          const newCash = virtualCash.value + revenue
-
-          if (currentUserId.value !== 'GUEST') {
-            const { error: delErr } = await supabase
-              .from('virtual_pending_orders')
-              .delete()
-              .eq('id', order.id)
-            if (delErr) {
-              processingOrderIds.delete(order.id)
-              continue
-            }
-
-            await supabase
-              .from('virtual_accounts')
-              .update({ cash: newCash })
-              .eq('user_id', currentUserId.value)
+            if (isBuyFill) creditLocalHolding(order.symbol, order.amount, order.limitPrice)
+            else virtualCash.value += order.amount * order.limitPrice
           }
 
-          virtualCash.value = newCash
           triggeredIds.add(order.id)
+          toastStore.showToast(
+            isBuyFill ? '限價買入成功' : '限價賣出成功',
+            `已以價格 $${order.limitPrice} ${isBuyFill ? '買入' : '賣出'} ${order.amount} 單位 ${order.symbol}`
+          )
+        } finally {
           processingOrderIds.delete(order.id)
-          toastStore.showToast('限價賣出成功', `已以價格 $${order.limitPrice} 賣出 ${order.amount} 單位 ${order.symbol}`)
         }
       }
 
@@ -383,16 +366,29 @@ export const usePortfolioStore = defineStore('portfolio', () => {
     }
   }
 
-  // Throttled check to avoid hammering deep watch on every 100ms WebSocket tick
+  // Throttled check to avoid hammering on every 100ms WebSocket tick
   const throttledPriceCheck = useThrottleFn(() => {
     checkPortfolioAlerts()
     checkPendingOrders()
   }, 500, true)
 
-  // Watch marketPrices changes to check alerts and pending limit orders
-  watch(() => marketStore.marketPrices, () => {
-    throttledPriceCheck()
-  }, { deep: true })
+  // Watch only prices of symbols actually held or in pending orders (avoid deep-watching entire marketPrices)
+  watch(
+    () => {
+      if (portfolio.value.length === 0 && virtualPendingOrders.value.length === 0) return ''
+      const symbols = new Set<string>()
+      for (const p of portfolio.value) symbols.add(p.symbol)
+      for (const o of virtualPendingOrders.value) symbols.add(o.symbol)
+      let sig = ''
+      for (const sym of symbols) {
+        sig += `${sym}:${marketStore.marketPrices[sym]?.rawPrice ?? 0}|`
+      }
+      return sig
+    },
+    (sig) => {
+      if (sig) throttledPriceCheck()
+    }
+  )
 
   const buyVirtualAsset = async (symbol: string, amount: number, price: number) => {
     const cost = amount * price
@@ -402,63 +398,27 @@ export const usePortfolioStore = defineStore('portfolio', () => {
     }
 
     const upperSymbol = symbol.toUpperCase()
-    const newCash = virtualCash.value - cost
 
     if (currentUserId.value !== 'GUEST') {
-      const { error: cashErr } = await supabase
-        .from('virtual_accounts')
-        .update({ cash: newCash })
-        .eq('user_id', currentUserId.value)
-      if (cashErr) {
-        toastStore.showToast('交易失敗', '資料庫連線錯誤')
-        return false
-      }
-
-      const existing = virtualPortfolio.value.find(item => item.symbol === upperSymbol)
-      let error: any = null
-      if (existing) {
-        const totalAmount = existing.amount + amount
-        const averagePrice = ((existing.entryPrice * existing.amount) + (price * amount)) / totalAmount
-        const { error: portErr } = await supabase
-          .from('virtual_portfolio')
-          .update({ amount: totalAmount, entry_price: averagePrice })
-          .eq('user_id', currentUserId.value)
-          .eq('symbol', upperSymbol)
-        error = portErr
-      } else {
-        const { error: portErr } = await supabase
-          .from('virtual_portfolio')
-          .insert({
-            user_id: currentUserId.value,
-            symbol: upperSymbol,
-            amount,
-            entry_price: price
-          })
-        error = portErr
-      }
-      if (error) {
-        await supabase.from('virtual_accounts').update({ cash: virtualCash.value }).eq('user_id', currentUserId.value)
-        toastStore.showToast('交易失敗', '更新持倉資料失敗')
-        return false
-      }
-    }
-
-    virtualCash.value = newCash
-    const existing = virtualPortfolio.value.find(item => item.symbol === upperSymbol)
-    if (existing) {
-      const totalAmount = existing.amount + amount
-      const averagePrice = ((existing.entryPrice * existing.amount) + (price * amount)) / totalAmount
-      existing.amount = totalAmount
-      existing.entryPrice = averagePrice
-    } else {
-      virtualPortfolio.value.push({
-        id: Math.random().toString(36).substring(2, 11),
+      const res = await callTradeApi<{ cash: number; holding: PortfolioItem }>('buy', {
         symbol: upperSymbol,
         amount,
-        entryPrice: price
+        price
       })
+      if (res.error) {
+        toastStore.showToast('交易失敗', res.error)
+        return false
+      }
+      if (!res.fallback && res.data) {
+        virtualCash.value = Number(res.data.cash)
+        syncHoldingState(upperSymbol, res.data.holding)
+        toastStore.showToast('交易成功', `已買入 ${amount} 單位 ${upperSymbol}`)
+        return true
+      }
     }
 
+    virtualCash.value -= cost
+    creditLocalHolding(upperSymbol, amount, price)
     toastStore.showToast('交易成功', `已買入 ${amount} 單位 ${upperSymbol}`)
     return true
   }
@@ -470,279 +430,116 @@ export const usePortfolioStore = defineStore('portfolio', () => {
       toastStore.showToast('交易失敗', `未持有 ${upperSymbol}`)
       return false
     }
-
     if (existing.amount < amount) {
       toastStore.showToast('交易失敗', `持有數量不足，目前持有: ${existing.amount}`)
       return false
     }
 
-    const revenue = amount * price
-    const newCash = virtualCash.value + revenue
-
     if (currentUserId.value !== 'GUEST') {
-      const { error: cashErr } = await supabase
-        .from('virtual_accounts')
-        .update({ cash: newCash })
-        .eq('user_id', currentUserId.value)
-      if (cashErr) {
-        toastStore.showToast('交易失敗', '資料庫連線錯誤')
+      const res = await callTradeApi<{ cash: number; holding: PortfolioItem | null }>('sell', {
+        symbol: upperSymbol,
+        amount,
+        price
+      })
+      if (res.error) {
+        toastStore.showToast('交易失敗', res.error)
         return false
       }
-
-      let error: any = null
-      if (existing.amount === amount) {
-        const { error: portErr } = await supabase
-          .from('virtual_portfolio')
-          .delete()
-          .eq('user_id', currentUserId.value)
-          .eq('symbol', upperSymbol)
-        error = portErr
-      } else {
-        const { error: portErr } = await supabase
-          .from('virtual_portfolio')
-          .update({ amount: existing.amount - amount })
-          .eq('user_id', currentUserId.value)
-          .eq('symbol', upperSymbol)
-        error = portErr
-      }
-      if (error) {
-        await supabase.from('virtual_accounts').update({ cash: virtualCash.value }).eq('user_id', currentUserId.value)
-        toastStore.showToast('交易失敗', '更新持倉資料失敗')
-        return false
+      if (!res.fallback && res.data) {
+        virtualCash.value = Number(res.data.cash)
+        syncHoldingState(upperSymbol, res.data.holding)
+        toastStore.showToast('交易成功', `已賣出 ${amount} 單位 ${upperSymbol}`)
+        return true
       }
     }
 
-    virtualCash.value = newCash
-    if (existing.amount === amount) {
-      virtualPortfolio.value = virtualPortfolio.value.filter(item => item.symbol !== upperSymbol)
-    } else {
-      existing.amount -= amount
-    }
-
+    virtualCash.value += amount * price
+    debitLocalHolding(upperSymbol, amount)
     toastStore.showToast('交易成功', `已賣出 ${amount} 單位 ${upperSymbol}`)
     return true
   }
 
   const placeLimitOrder = async (symbol: string, type: 'buy' | 'sell', amount: number, limitPrice: number) => {
     const upperSymbol = symbol.toUpperCase()
-    if (type === 'buy') {
-      const cost = amount * limitPrice
-      if (cost > virtualCash.value) {
-        toastStore.showToast('限價單委託失敗', '虛擬資金不足')
-        return false
-      }
-      const newCash = virtualCash.value - cost
-
-      if (currentUserId.value !== 'GUEST') {
-        const { error: cashErr } = await supabase
-          .from('virtual_accounts')
-          .update({ cash: newCash })
-          .eq('user_id', currentUserId.value)
-        if (cashErr) {
-          toastStore.showToast('限價單委託失敗', '資料庫連線錯誤')
-          return false
-        }
-        
-        const { data, error: orderErr } = await supabase
-          .from('virtual_pending_orders')
-          .insert({
-            user_id: currentUserId.value,
-            symbol: upperSymbol,
-            type,
-            amount,
-            limit_price: limitPrice
-          })
-          .select()
-          .single()
-
-        if (orderErr) {
-          await supabase.from('virtual_accounts').update({ cash: virtualCash.value }).eq('user_id', currentUserId.value)
-          toastStore.showToast('限價單委託失敗', '新增委託單失敗')
-          return false
-        }
-
-        virtualCash.value = newCash
-        virtualPendingOrders.value.push({
-          id: data.id,
-          symbol: upperSymbol,
-          type,
-          amount,
-          limitPrice,
-          createdAt: new Date(data.created_at).getTime()
-        })
-      } else {
-        virtualCash.value = newCash
-        virtualPendingOrders.value.push({
-          id: Math.random().toString(36).substring(2, 11),
-          symbol: upperSymbol,
-          type,
-          amount,
-          limitPrice,
-          createdAt: Date.now()
-        })
-      }
-    } else {
+    if (type === 'buy' && amount * limitPrice > virtualCash.value) {
+      toastStore.showToast('限價單委託失敗', '虛擬資金不足')
+      return false
+    }
+    if (type === 'sell') {
       const existing = virtualPortfolio.value.find(item => item.symbol === upperSymbol)
       if (!existing || existing.amount < amount) {
         toastStore.showToast('限價單委託失敗', `持股不足，目前持有: ${existing ? existing.amount : 0}`)
         return false
       }
+    }
 
-      const newAmount = existing.amount - amount
-      if (currentUserId.value !== 'GUEST') {
-        let error: any = null
-        if (newAmount === 0) {
-          const { error: portErr } = await supabase
-            .from('virtual_portfolio')
-            .delete()
-            .eq('user_id', currentUserId.value)
-            .eq('symbol', upperSymbol)
-          error = portErr
-        } else {
-          const { error: portErr } = await supabase
-            .from('virtual_portfolio')
-            .update({ amount: newAmount })
-            .eq('user_id', currentUserId.value)
-            .eq('symbol', upperSymbol)
-          error = portErr
-        }
-
-        if (error) {
-          toastStore.showToast('限價單委託失敗', '鎖定持倉資料失敗')
-          return false
-        }
-
-        const { data, error: orderErr } = await supabase
-          .from('virtual_pending_orders')
-          .insert({
-            user_id: currentUserId.value,
-            symbol: upperSymbol,
-            type,
-            amount,
-            limit_price: limitPrice
-          })
-          .select()
-          .single()
-
-        if (orderErr) {
-          if (newAmount === 0) {
-            await supabase.from('virtual_portfolio').insert({
-              user_id: currentUserId.value,
-              symbol: upperSymbol,
-              amount: existing.amount,
-              entry_price: existing.entryPrice
-            })
-          } else {
-            await supabase.from('virtual_portfolio').update({ amount: existing.amount }).eq('user_id', currentUserId.value).eq('symbol', upperSymbol)
-          }
-          toastStore.showToast('限價單委託失敗', '新增委託單失敗')
-          return false
-        }
-
-        if (newAmount === 0) {
-          virtualPortfolio.value = virtualPortfolio.value.filter(item => item.symbol !== upperSymbol)
-        } else {
-          existing.amount = newAmount
-        }
-
-        virtualPendingOrders.value.push({
-          id: data.id,
-          symbol: upperSymbol,
-          type,
-          amount,
-          limitPrice,
-          createdAt: new Date(data.created_at).getTime()
-        })
-      } else {
-        if (newAmount === 0) {
-          virtualPortfolio.value = virtualPortfolio.value.filter(item => item.symbol !== upperSymbol)
-        } else {
-          existing.amount = newAmount
-        }
-
-        virtualPendingOrders.value.push({
-          id: Math.random().toString(36).substring(2, 11),
-          symbol: upperSymbol,
-          type,
-          amount,
-          limitPrice,
-          createdAt: Date.now()
-        })
+    if (currentUserId.value !== 'GUEST') {
+      const res = await callTradeApi<{ cash?: number; holding?: PortfolioItem | null; order: PendingOrder }>(
+        'limit-order',
+        { symbol: upperSymbol, type, amount, limitPrice }
+      )
+      if (res.error) {
+        toastStore.showToast('限價單委託失敗', res.error)
+        return false
+      }
+      if (!res.fallback && res.data) {
+        if (res.data.cash !== undefined) virtualCash.value = Number(res.data.cash)
+        if (res.data.holding !== undefined) syncHoldingState(upperSymbol, res.data.holding)
+        virtualPendingOrders.value.push(res.data.order)
+        toastStore.showToast('限價單已委託', `已委託以價格 $${limitPrice} ${type === 'buy' ? '買入' : '賣出'} ${amount} 單位 ${upperSymbol}`)
+        return true
       }
     }
+
+    if (type === 'buy') {
+      virtualCash.value -= amount * limitPrice
+    } else {
+      debitLocalHolding(upperSymbol, amount)
+    }
+    virtualPendingOrders.value.push({
+      id: Math.random().toString(36).substring(2, 11),
+      symbol: upperSymbol,
+      type,
+      amount,
+      limitPrice,
+      createdAt: Date.now()
+    })
 
     toastStore.showToast('限價單已委託', `已委託以價格 $${limitPrice} ${type === 'buy' ? '買入' : '賣出'} ${amount} 單位 ${upperSymbol}`)
     return true
   }
 
   const cancelLimitOrder = async (orderId: string) => {
-    const orderIndex = virtualPendingOrders.value.findIndex(o => o.id === orderId)
-    if (orderIndex === -1) return false
+    const order = virtualPendingOrders.value.find(o => o.id === orderId)
+    if (!order || processingOrderIds.has(orderId)) return false
 
-    const order = virtualPendingOrders.value[orderIndex]
-    if (!order) return false
-
-    if (processingOrderIds.has(orderId)) return false
     processingOrderIds.add(orderId)
-
     try {
       if (currentUserId.value !== 'GUEST') {
-        const { error: delErr } = await supabase
-          .from('virtual_pending_orders')
-          .delete()
-          .eq('id', orderId)
-        if (delErr) {
-          toastStore.showToast('撤單失敗', '資料庫連線錯誤')
+        const res = await callTradeApi<{ orderId: string; cash?: number; holding?: PortfolioItem | null }>(
+          'cancel-order',
+          { orderId }
+        )
+        if (res.error) {
+          toastStore.showToast('撤單失敗', res.error)
           return false
         }
-
-        if (order.type === 'buy') {
-          const newCash = virtualCash.value + order.amount * order.limitPrice
-          await supabase
-            .from('virtual_accounts')
-            .update({ cash: newCash })
-            .eq('user_id', currentUserId.value)
-        } else {
-          const upperSymbol = order.symbol.toUpperCase()
-          const existing = virtualPortfolio.value.find(item => item.symbol === upperSymbol)
-          if (existing) {
-            await supabase
-              .from('virtual_portfolio')
-              .update({ amount: existing.amount + order.amount })
-              .eq('user_id', currentUserId.value)
-              .eq('symbol', upperSymbol)
-          } else {
-            await supabase
-              .from('virtual_portfolio')
-              .insert({
-                user_id: currentUserId.value,
-                symbol: upperSymbol,
-                amount: order.amount,
-                entry_price: order.limitPrice
-              })
-          }
+        if (!res.fallback && res.data) {
+          if (res.data.cash !== undefined) virtualCash.value = Number(res.data.cash)
+          if (res.data.holding !== undefined) syncHoldingState(order.symbol, res.data.holding)
+          virtualPendingOrders.value = virtualPendingOrders.value.filter(o => o.id !== orderId)
+          toastStore.showToast('已撤單', '限價單已取消，已退還鎖定資金/持股。')
+          return true
         }
       }
 
       if (order.type === 'buy') {
-        virtualCash.value = virtualCash.value + order.amount * order.limitPrice
+        virtualCash.value += order.amount * order.limitPrice
       } else {
-        const upperSymbol = order.symbol.toUpperCase()
-        const existing = virtualPortfolio.value.find(item => item.symbol === upperSymbol)
-        if (existing) {
-          existing.amount += order.amount
-        } else {
-          virtualPortfolio.value.push({
-            id: Math.random().toString(36).substring(2, 11),
-            symbol: upperSymbol,
-            amount: order.amount,
-            entryPrice: order.limitPrice
-          })
-        }
+        creditLocalHolding(order.symbol, order.amount, order.limitPrice)
       }
-
       virtualPendingOrders.value = virtualPendingOrders.value.filter(o => o.id !== orderId)
-      toastStore.showToast('已撤單', `限價單已取消，已退還鎖定資金/持股。`)
+      toastStore.showToast('已撤單', '限價單已取消，已退還鎖定資金/持股。')
       return true
     } finally {
       processingOrderIds.delete(orderId)
@@ -751,13 +548,9 @@ export const usePortfolioStore = defineStore('portfolio', () => {
 
   const resetVirtualAccount = async () => {
     if (currentUserId.value !== 'GUEST') {
-      const [cashRes, portRes, orderRes] = await Promise.all([
-        supabase.from('virtual_accounts').update({ cash: 100000 }).eq('user_id', currentUserId.value),
-        supabase.from('virtual_portfolio').delete().eq('user_id', currentUserId.value),
-        supabase.from('virtual_pending_orders').delete().eq('user_id', currentUserId.value)
-      ])
-      if (cashRes.error || portRes.error || orderRes.error) {
-        toastStore.showToast('重置失敗', '更新資料庫失敗')
+      const res = await callTradeApi<{ cash: number }>('reset')
+      if (res.error) {
+        toastStore.showToast('重置失敗', res.error)
         return
       }
     }

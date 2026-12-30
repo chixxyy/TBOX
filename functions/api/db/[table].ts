@@ -25,6 +25,7 @@ const TABLE_COLUMNS: Record<string, readonly string[]> = {
 }
 
 const PUBLIC_READ_TABLES = new Set(['messages', 'profiles'])
+const SERVER_MANAGED_WRITE_TABLES = new Set(['virtual_accounts', 'virtual_portfolio', 'virtual_pending_orders'])
 
 function serializeValue(table: string, col: string, val: any) {
   if (table === 'messages' && col === 'news_share') {
@@ -72,6 +73,13 @@ export const onRequest = async (ctx: { request: Request; env: Env; params: { tab
     if (!authUser) {
       return Response.json({ data: null, error: { message: 'Unauthorized' } }, { status: 401 })
     }
+  }
+
+  if (request.method !== 'GET' && SERVER_MANAGED_WRITE_TABLES.has(table)) {
+    return Response.json(
+      { data: null, error: { message: 'Direct writes to virtual trading tables are forbidden; use /api/trade/*' } },
+      { status: 403 }
+    )
   }
 
   const url = new URL(request.url)

@@ -4,10 +4,15 @@ export const onRequestGet = async (ctx: { request: Request; params: { path?: str
   const segments = Array.isArray(ctx.params.path) ? ctx.params.path : ctx.params.path ? [ctx.params.path] : []
   const target = `https://query1.finance.yahoo.com/${segments.join('/')}${url.search}`
 
-  const upstream = await fetch(target, {
-    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }
-  })
-  const res = new Response(upstream.body, upstream)
-  res.headers.set('Cache-Control', 'public, s-maxage=20, stale-while-revalidate=60')
-  return res
+  try {
+    const upstream = await fetch(target, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }
+    })
+    const headers = new Headers()
+    headers.set('Content-Type', upstream.headers.get('Content-Type') || 'application/json')
+    headers.set('Cache-Control', 'public, s-maxage=20, stale-while-revalidate=60')
+    return new Response(upstream.body, { status: upstream.status, headers })
+  } catch {
+    return Response.json({ error: 'Upstream Yahoo Finance request failed' }, { status: 502 })
+  }
 }

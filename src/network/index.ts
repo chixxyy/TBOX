@@ -1,5 +1,4 @@
 const FINNHUB_TOKENS = (import.meta.env.VITE_FINNHUB_TOKEN as string || '').split(',').map(t => t.trim()).filter(Boolean);
-const ODDS_API_KEY = import.meta.env.VITE_ODDS_API_KEY as string;
 
 /**
  * Returns a Finnhub token from the available pool.
@@ -77,9 +76,6 @@ async function apiFetch(url: string, options: RequestInit = {}) {
       const connector = finalUrl.includes('?') ? '&' : '?';
       // Use token rotation with attempt-based offset to try different keys on retry
       finalUrl = `${finalUrl}${connector}token=${getFinnhubToken(attempt)}`;
-    } else if (isOddsApi && !url.startsWith('/api')) {
-      const connector = finalUrl.includes('?') ? '&' : '?';
-      finalUrl = `${finalUrl}${connector}apiKey=${ODDS_API_KEY}`;
     }
 
     try {
@@ -189,18 +185,12 @@ const api = {
     return apiFetch(`https://finnhub.io/api/v1/stock/earnings?symbol=${symbol}&limit=4`);
   },
 
-  // The Odds API (Proxied for prod, Direct for local dev)
+  // The Odds API (Always proxied via /api/odds to keep ODDS_API_KEY server-side)
   async getMLBOdds() {
-    if (import.meta.env.DEV) {
-      return apiFetch(`https://api.the-odds-api.com/v4/sports/baseball_mlb/odds/?regions=us&markets=h2h&oddsFormat=decimal&bookmakers=draftkings,pinnacle,fanduel`);
-    }
     return apiFetch(`/api/odds?league=mlb`);
   },
 
   async getNBAOdds() {
-    if (import.meta.env.DEV) {
-      return apiFetch(`https://api.the-odds-api.com/v4/sports/basketball_nba/odds/?regions=us&markets=h2h&oddsFormat=decimal&bookmakers=draftkings,pinnacle,fanduel`);
-    }
     return apiFetch(`/api/odds?league=nba`);
   },
 
