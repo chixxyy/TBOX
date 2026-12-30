@@ -39,7 +39,8 @@ export const useAuthStore = defineStore('auth', () => {
   const showPlatformNotice = ref(!skipPlatformNotice.value)
 
   let lastAuthStartTime = Date.now()
-  let sessionSyncChannel: any = null
+  let sessionSyncTimer: ReturnType<typeof setInterval> | null = null
+  let sessionVisibilityHandler: (() => void) | null = null
   let lastSyncedUserId: string | null = null
 
   const appStore = useAppStore()
@@ -131,57 +132,49 @@ export const useAuthStore = defineStore('auth', () => {
 
   const initSessionSync = (userId: string) => {
     lastAuthStartTime = Date.now()
+    if (lastSyncedUserId === userId && sessionSyncTimer) return
 
-    if (lastSyncedUserId === userId && sessionSyncChannel) return
-
-    if (sessionSyncChannel) {
-      supabase.removeChannel(sessionSyncChannel)
+    if (sessionSyncTimer) {
+      clearInterval(sessionSyncTimer)
+      sessionSyncTimer = null
+    }
+    if (sessionVisibilityHandler) {
+      document.removeEventListener('visibilitychange', sessionVisibilityHandler)
+      sessionVisibilityHandler = null
     }
 
     lastSyncedUserId = userId
-    sessionSyncChannel = supabase.channel(`session-sync:${userId}`, {
-      config: {
-        broadcast: { self: false }
+
+    const verifyActiveSession = async () => {
+      if (document.hidden || appStore.isSecurityUpdating || !chatSession.value) return
+      if (Date.now() - lastAuthStartTime < 5000) return
+      const { data } = await supabase.auth.getSession()
+      if (!data.session && chatSession.value) {
+        console.warn('[SECURITY] Session invalidated on server (new login detected). Revoking local session.')
+        isKickedOut.value = true
+        chatSignOut(true)
       }
-    })
-      .on('broadcast', { event: 'NEW_SESSION' }, (payload: any) => {
-        if (appStore.isSecurityUpdating) {
-          console.log('[SECURITY] Security update in progress, ignoring sync conflict.')
-          return
-        }
+    }
 
-        const incomingId = payload.payload?.sessionId
-        if (Date.now() - lastAuthStartTime < 5000) return
-
-        if (incomingId && incomingId !== currentSessionId.value) {
-          console.warn('[SECURITY] New session detected on another device. Revoking current access.', {
-            incoming: incomingId,
-            local: currentSessionId.value
-          })
-          isKickedOut.value = true
-          chatSignOut(true)
-        }
-      })
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          sessionSyncChannel.send({
-            type: 'broadcast',
-            event: 'NEW_SESSION',
-            payload: { sessionId: currentSessionId.value }
-          })
-        }
-      })
+    sessionVisibilityHandler = () => {
+      if (!document.hidden) verifyActiveSession()
+    }
+    document.addEventListener('visibilitychange', sessionVisibilityHandler)
+    sessionSyncTimer = setInterval(verifyActiveSession, 60_000)
   }
 
   const chatSignOut = async (isInternal: boolean = false) => {
     console.log('[AUTH] Initiating sign-out sequence...', { isInternal })
 
-    if (sessionSyncChannel) {
-      console.log('[AUTH] Removing session sync channel...')
-      supabase.removeChannel(sessionSyncChannel)
-      sessionSyncChannel = null
-      lastSyncedUserId = null
+    if (sessionSyncTimer) {
+      clearInterval(sessionSyncTimer)
+      sessionSyncTimer = null
     }
+    if (sessionVisibilityHandler) {
+      document.removeEventListener('visibilitychange', sessionVisibilityHandler)
+      sessionVisibilityHandler = null
+    }
+    lastSyncedUserId = null
 
     chatSession.value = null
     userProfile.value = null

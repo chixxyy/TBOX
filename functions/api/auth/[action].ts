@@ -61,13 +61,14 @@ export const onRequest = async (ctx: { request: Request; env: Env; params: { act
     }
 
     const userId = crypto.randomUUID()
+    const sessionJti = crypto.randomUUID()
     const passwordHash = await hashPassword(password)
     const nowIso = new Date().toISOString()
 
     await env.DB.batch([
       env.DB.prepare(
-        'INSERT INTO users (id, email, password_hash, full_name, avatar_url, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-      ).bind(userId, email, passwordHash, fullName, avatarUrl, nowIso),
+        'INSERT INTO users (id, email, password_hash, full_name, avatar_url, session_jti, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).bind(userId, email, passwordHash, fullName, avatarUrl, sessionJti, nowIso),
       env.DB.prepare('INSERT INTO profiles (id, full_name, avatar_url, bio, updated_at) VALUES (?, ?, ?, ?, ?)').bind(
         userId,
         fullName,
@@ -83,7 +84,7 @@ export const onRequest = async (ctx: { request: Request; env: Env; params: { act
     ])
 
     const userObj = { id: userId, email, full_name: fullName, avatar_url: avatarUrl }
-    const token = await signJwt(userObj, env.JWT_SECRET)
+    const token = await signJwt(userObj, env.JWT_SECRET, undefined, sessionJti)
     return Response.json({ session: buildSessionResponse(userObj, token) })
   }
 
@@ -104,8 +105,11 @@ export const onRequest = async (ctx: { request: Request; env: Env; params: { act
       return Response.json({ error: 'Invalid login credentials' }, { status: 401 })
     }
 
+    const sessionJti = crypto.randomUUID()
+    await env.DB.prepare('UPDATE users SET session_jti = ? WHERE id = ?').bind(sessionJti, row.id).run().catch(() => {})
+
     const userObj = { id: row.id, email: row.email, full_name: row.full_name, avatar_url: row.avatar_url }
-    const token = await signJwt(userObj, env.JWT_SECRET)
+    const token = await signJwt(userObj, env.JWT_SECRET, undefined, sessionJti)
     return Response.json({ session: buildSessionResponse(userObj, token) })
   }
 

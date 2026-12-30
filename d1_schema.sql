@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   full_name TEXT NOT NULL,
   avatar_url TEXT NOT NULL,
+  session_jti TEXT,
   created_at TEXT DEFAULT (datetime('now')) NOT NULL
 );
 

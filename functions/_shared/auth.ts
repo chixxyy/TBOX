@@ -23,6 +23,8 @@ export interface Env {
   VITE_ODDS_API_KEY?: string
   GEMINI_API_KEY?: string
   VITE_GEMINI_API_KEY?: string
+  FINNHUB_TOKEN?: string
+  VITE_FINNHUB_TOKEN?: string
 }
 
 export interface AuthUser {
@@ -30,6 +32,7 @@ export interface AuthUser {
   email: string
   full_name: string
   avatar_url: string
+  jti?: string
 }
 
 export const ADMIN_EMAILS = new Set(['a27976566@gmail.com', 'admin@tradingbox.com'])
@@ -96,7 +99,12 @@ async function getHmacKey(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
 }
 
-export async function signJwt(user: AuthUser, secret: string, ttlSeconds = 60 * 60 * 24 * 30): Promise<string> {
+export async function signJwt(
+  user: AuthUser,
+  secret: string,
+  ttlSeconds = 60 * 60 * 24 * 30,
+  jti?: string
+): Promise<string> {
   const header = toBase64Url(enc.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })))
   const now = Math.floor(Date.now() / 1000)
   const payload = toBase64Url(
@@ -106,6 +114,7 @@ export async function signJwt(user: AuthUser, secret: string, ttlSeconds = 60 * 
         email: user.email,
         full_name: user.full_name,
         avatar_url: user.avatar_url,
+        ...(jti ? { jti } : {}),
         iat: now,
         exp: now + ttlSeconds
       })
@@ -131,7 +140,8 @@ export async function verifyJwt(token: string, secret: string): Promise<AuthUser
       id: String(claims.sub),
       email: String(claims.email || ''),
       full_name: String(claims.full_name || ''),
-      avatar_url: String(claims.avatar_url || '')
+      avatar_url: String(claims.avatar_url || ''),
+      jti: claims.jti ? String(claims.jti) : undefined
     }
   } catch {
     return null
@@ -144,7 +154,19 @@ export async function getAuthUser(request: Request, env: Env): Promise<AuthUser 
   if (!authHeader.startsWith('Bearer ')) return null
   const token = authHeader.slice(7).trim()
   if (!token) return null
-  return verifyJwt(token, env.JWT_SECRET)
+  const claims = await verifyJwt(token, env.JWT_SECRET)
+  if (!claims) return null
+  if (claims.jti && env.DB) {
+    try {
+      const row = await env.DB.prepare('SELECT session_jti FROM users WHERE id = ?')
+        .bind(claims.id)
+        .first<{ session_jti?: string | null }>()
+      if (!row || (row.session_jti && row.session_jti !== claims.jti)) {
+        return null
+      }
+    } catch { /* ignore if column not yet migrated */ }
+  }
+  return claims
 }
 
 export function buildSessionResponse(user: AuthUser, token: string) {

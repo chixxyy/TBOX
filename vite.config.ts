@@ -14,6 +14,7 @@ export default defineConfig({
       includeAssets: ['pwa-icon.svg'],
       workbox: {
         maximumFileSizeToCacheInBytes: 5000000, // 5 MB
+        globIgnores: ['**/globe.gl-*.js'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true

@@ -24,9 +24,9 @@ const ODDS_CACHE_TTL = 600000;   // 10 min — paid quota protection
 const NEWS_CACHE_TTL = 60000;    // 60s — cache news to prevent rate-limiting
 
 async function apiFetch(url: string, options: RequestInit = {}) {
-  const isFinnhub = url.includes('finnhub.io');
-  const isNews = isFinnhub && url.includes('/news');
-  const isQuote = isFinnhub && url.includes('/quote');
+  const isFinnhub = url.includes('finnhub.io') || url.includes('/api/finnhub');
+  const isNews = isFinnhub && (url.includes('/news') || url.includes('endpoint=news'));
+  const isQuote = isFinnhub && (url.includes('/quote') || url.includes('endpoint=quote'));
   const isOddsApi = url.includes('the-odds-api.com') || url.includes('/api/odds');
 
   const headers: Record<string, string> = {
@@ -72,7 +72,7 @@ async function apiFetch(url: string, options: RequestInit = {}) {
   const performFetch = async (attempt: number): Promise<any> => {
     let finalUrl = url;
 
-    if (isFinnhub) {
+    if (isFinnhub && url.includes('finnhub.io')) {
       const connector = finalUrl.includes('?') ? '&' : '?';
       // Use token rotation with attempt-based offset to try different keys on retry
       finalUrl = `${finalUrl}${connector}token=${getFinnhubToken(attempt)}`;
@@ -162,27 +162,27 @@ const api = {
     return apiFetch(`/polymarket/markets?${params}`);
   },
 
-  // Finnhub API
+  // Finnhub API (Proxied via /api/finnhub for edge caching & token protection)
   async getFinnhubNews(category: string) {
-    return apiFetch(`https://finnhub.io/api/v1/news?category=${category}`);
+    return apiFetch(`/api/finnhub?endpoint=news&category=${encodeURIComponent(category)}`);
   },
 
   async getFinnhubQuote(symbol: string) {
-    return apiFetch(`https://finnhub.io/api/v1/quote?symbol=${symbol}`);
+    return apiFetch(`/api/finnhub?endpoint=quote&symbol=${encodeURIComponent(symbol)}`);
   },
 
   async getFinnhubMetric(symbol: string, metric: string = 'all') {
-    return apiFetch(`https://finnhub.io/api/v1/stock/metric?symbol=${symbol}&metric=${metric}`);
+    return apiFetch(`/api/finnhub?endpoint=metric&symbol=${encodeURIComponent(symbol)}&metric=${encodeURIComponent(metric)}`);
   },
 
   async getFinnhubEarningsCalendar(from: string, to: string, symbol?: string) {
-    let url = `https://finnhub.io/api/v1/calendar/earnings?from=${from}&to=${to}`;
-    if (symbol) url += `&symbol=${symbol}`;
+    let url = `/api/finnhub?endpoint=earnings_calendar&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+    if (symbol) url += `&symbol=${encodeURIComponent(symbol)}`;
     return apiFetch(url);
   },
 
   async getFinnhubEarningsSurprises(symbol: string) {
-    return apiFetch(`https://finnhub.io/api/v1/stock/earnings?symbol=${symbol}&limit=4`);
+    return apiFetch(`/api/finnhub?endpoint=earnings_surprises&symbol=${encodeURIComponent(symbol)}&limit=4`);
   },
 
   // The Odds API (Always proxied via /api/odds to keep ODDS_API_KEY server-side)
