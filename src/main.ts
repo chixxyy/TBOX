@@ -1,5 +1,13 @@
 // --- DECOUPLING DEBUG BRIDGE (MUST BE FIRST) ---
 if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', () => {
+    const lastReload = Number(sessionStorage.getItem('tbox_preload_reload') || 0)
+    if (Date.now() - lastReload > 10_000) {
+      sessionStorage.setItem('tbox_preload_reload', String(Date.now()))
+      window.location.reload()
+    }
+  })
+
   const w = window as any;
   w.__TBOX_DEBUG__ = true;
 
