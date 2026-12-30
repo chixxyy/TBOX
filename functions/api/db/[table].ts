@@ -89,13 +89,18 @@ export const onRequest = async (ctx: { request: Request; env: Env; params: { tab
 
   const url = new URL(request.url)
 
-  // Parse query filters: eq.<col>=<val>
-  const filters: Array<{ col: string; val: string }> = []
+  // Parse query filters: eq.<col>=<val> and gt.<col>=<val>
+  const filters: Array<{ col: string; op: '=' | '>'; val: string }> = []
   for (const [k, v] of url.searchParams.entries()) {
     if (k.startsWith('eq.')) {
       const col = k.slice(3)
       if (allowedCols.includes(col)) {
-        filters.push({ col, val: v })
+        filters.push({ col, op: '=', val: v })
+      }
+    } else if (k.startsWith('gt.') && request.method === 'GET') {
+      const col = k.slice(3)
+      if (allowedCols.includes(col)) {
+        filters.push({ col, op: '>', val: v })
       }
     }
   }
@@ -111,16 +116,25 @@ export const onRequest = async (ctx: { request: Request; env: Env; params: { tab
     for (let i = filters.length - 1; i >= 0; i--) {
       if (filters[i]!.col === ownerCol) filters.splice(i, 1)
     }
-    filters.push({ col: ownerCol, val: authUser.id })
+    filters.push({ col: ownerCol, op: '=', val: authUser.id })
   }
 
   // GET: SELECT
   if (request.method === 'GET') {
     enforceUserScope()
-    const whereParts = filters.map(f => `${f.col} = ?`)
+    const whereParts = filters.map(f => `${f.col} ${f.op} ?`)
     const bindVals: any[] = filters.map(f => f.val)
 
-    let sql = `SELECT * FROM ${table}`
+    const fieldsParam = url.searchParams.get('fields')
+    const selectCols = fieldsParam
+      ? fieldsParam
+          .split(',')
+          .map(s => s.trim())
+          .filter(c => allowedCols.includes(c))
+      : []
+    const projection = selectCols.length > 0 ? selectCols.join(', ') : '*'
+
+    let sql = `SELECT ${projection} FROM ${table}`
     if (whereParts.length > 0) sql += ` WHERE ${whereParts.join(' AND ')}`
 
     const orderParam = url.searchParams.get('order')

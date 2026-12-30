@@ -429,38 +429,68 @@ function createChannel(name: string) {
   const listeners: Array<{ event: string; table: string; cb: (payload: any) => void }> = []
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let knownIds = new Set<string>()
+  let lastCreatedAt: string | null = null
+  let pollCount = 0
   let initialized = false
 
   const pollMessages = async () => {
     if (document.hidden || useLocalDevFallback) return
     try {
-      const res = await fetch('/api/db/messages?order=created_at.desc&limit=50')
-      if (!res.ok) return
-      const json: any = await res.json()
-      const rows: any[] = (json.data || []).slice().reverse()
-
+      // Initial baseline: fetch only id & created_at to establish cursor cheaply
       if (!initialized) {
+        const res = await fetch('/api/db/messages?fields=id,created_at&order=created_at.desc&limit=50')
+        if (!res.ok) return
+        const json: any = await res.json()
+        const rows: any[] = (json.data || []).slice().reverse()
         knownIds = new Set(rows.map(r => String(r.id)))
+        lastCreatedAt = rows.length > 0 ? String(rows[rows.length - 1].created_at) : new Date().toISOString()
         initialized = true
         return
       }
 
-      const currentIds = new Set(rows.map(r => String(r.id)))
-      for (const row of rows) {
-        if (!knownIds.has(String(row.id))) {
-          listeners
-            .filter(l => l.table === 'messages' && (l.event === 'INSERT' || l.event === '*'))
-            .forEach(l => l.cb({ new: row }))
+      pollCount++
+
+      // Incremental fetch: only messages newer than lastCreatedAt
+      const incRes = await fetch(
+        `/api/db/messages?gt.created_at=${encodeURIComponent(lastCreatedAt!)}&order=created_at.asc&limit=50`
+      )
+      if (incRes.ok) {
+        const incJson: any = await incRes.json()
+        const newRows: any[] = incJson.data || []
+        for (const row of newRows) {
+          const id = String(row.id)
+          if (!knownIds.has(id)) {
+            knownIds.add(id)
+            if (knownIds.size > 50) {
+              const oldest = knownIds.values().next().value
+              if (oldest) knownIds.delete(oldest)
+            }
+            listeners
+              .filter(l => l.table === 'messages' && (l.event === 'INSERT' || l.event === '*'))
+              .forEach(l => l.cb({ new: row }))
+          }
+          if (row.created_at && (!lastCreatedAt || row.created_at > lastCreatedAt)) {
+            lastCreatedAt = String(row.created_at)
+          }
         }
       }
-      for (const oldId of knownIds) {
-        if (!currentIds.has(oldId)) {
-          listeners
-            .filter(l => l.table === 'messages' && (l.event === 'DELETE' || l.event === '*'))
-            .forEach(l => l.cb({ old: { id: oldId } }))
+
+      // Periodically (every 5th poll = ~20s) reconcile deletions using lightweight id-only query
+      if (pollCount % 5 === 0) {
+        const delRes = await fetch('/api/db/messages?fields=id&order=created_at.desc&limit=50')
+        if (delRes.ok) {
+          const delJson: any = await delRes.json()
+          const currentIds = new Set<string>((delJson.data || []).map((r: any) => String(r.id)))
+          for (const oldId of Array.from(knownIds)) {
+            if (!currentIds.has(oldId)) {
+              knownIds.delete(oldId)
+              listeners
+                .filter(l => l.table === 'messages' && (l.event === 'DELETE' || l.event === '*'))
+                .forEach(l => l.cb({ old: { id: oldId } }))
+            }
+          }
         }
       }
-      knownIds = currentIds
     } catch { /* ignore transient network error */ }
   }
 
