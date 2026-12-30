@@ -153,7 +153,7 @@ async function apiFetch(url: string, options: RequestInit = {}) {
  * Specific helpers for common endpoints
  */
 const api = {
-  // Polymarket Gamma API (via Vercel Rewrites or Vite Proxy)
+  // Polymarket Gamma API (via Cloudflare Pages Function or Vite Proxy)
   async getPolyEvents(params: string = 'closed=false&limit=50&active=true') {
     return apiFetch(`/polymarket/events?${params}`);
   },
