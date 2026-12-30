@@ -444,26 +444,22 @@ const getLiveStatus = (game: Game, league: 'MLB' | 'NBA') => {
 const fetchOddsOnly = async () => {
   if (isQuotaExceeded.value) return;
 
-  // Cache odds for 15 minutes to save key usage
+  // Cache odds for 15 minutes to save key usage (independent of off-season empty leagues)
   const oddsAge = Date.now() - sportsStore.lastOddsFetchTime
-  const hasCachedOdds = mlbGames.value.length > 0 && nbaGames.value.length > 0
-  if (hasCachedOdds && oddsAge < 15 * 60 * 1000) {
+  if (sportsStore.lastOddsFetchTime > 0 && oddsAge < 15 * 60 * 1000) {
     console.log('%c[Sports Sync] 💤 Odds Cache Valid, Skipping Fetch', "color: #10b981; font-style: italic;");
     return;
   }
 
-  const hasWorkToDo = (scores: any[]) => scores.length === 0 || scores.some(s => s.status.type.state === 'pre' || s.status.type.state === 'in');
-  
-  const needsMlb = hasWorkToDo(mlbScores.value);
-  const needsNba = hasWorkToDo(nbaScores.value);
+  // Note: Do NOT gate Odds API on ESPN scoreboard `pre`/`in` state.
+  // ESPN's default scoreboard still shows yesterday's `post` games until ~noon ET,
+  // while The Odds API already lists today's/tomorrow's upcoming matchups.
+  const isMlbOffSeason = getSeasonProgress('MLB').status === '休賽季' && mlbScores.value.length === 0
+  const needsMlb = !isMlbOffSeason
+  const needsNba = true
 
-  if (!needsMlb && !needsNba) {
-    console.log('%c[Sports Sync] 💤 Odds Engine Sleeping', "color: #64748b; font-style: italic;");
-    return;
-  }
-
-  mlbLoading.value = true
-  nbaLoading.value = true
+  mlbLoading.value = needsMlb
+  nbaLoading.value = needsNba
   mlbError.value = ''
   nbaError.value = ''
   
@@ -474,7 +470,7 @@ const fetchOddsOnly = async () => {
     ])
 
     if (mlb.status === 'fulfilled') {
-      mlbGames.value = mlb.value
+      mlbGames.value = Array.isArray(mlb.value) ? mlb.value : []
     } else {
       const err = mlb.reason as any;
       if (err.code === 'OUT_OF_USAGE_CREDITS') {
@@ -487,7 +483,7 @@ const fetchOddsOnly = async () => {
     }
 
     if (nba.status === 'fulfilled') {
-      nbaGames.value = nba.value
+      nbaGames.value = Array.isArray(nba.value) ? nba.value : []
     } else {
       const err = nba.reason as any;
       if (err.code === 'OUT_OF_USAGE_CREDITS') {
