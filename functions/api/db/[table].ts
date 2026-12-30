@@ -25,7 +25,12 @@ const TABLE_COLUMNS: Record<string, readonly string[]> = {
 }
 
 const PUBLIC_READ_TABLES = new Set(['messages', 'profiles'])
-const SERVER_MANAGED_WRITE_TABLES = new Set(['virtual_accounts', 'virtual_portfolio', 'virtual_pending_orders'])
+const SERVER_MANAGED_WRITE_TABLES = new Set([
+  'virtual_accounts',
+  'virtual_portfolio',
+  'virtual_pending_orders',
+  'sports_predictions'
+])
 
 function serializeValue(table: string, col: string, val: any) {
   if (table === 'messages' && col === 'news_share') {

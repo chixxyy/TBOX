@@ -1,6 +1,6 @@
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
-import { supabase } from '../services/supabase'
+import { supabase, callPredictionsApi } from '../services/supabase'
 import { useToastStore } from './toast'
 
 export interface SportsPrediction {
@@ -61,7 +61,30 @@ export const useSportsPredictionsStore = defineStore('sportsPredictions', () => 
       return false
     }
 
-    // 3. Insert into Supabase
+    const apiRes = await callPredictionsApi<{ prediction: SportsPrediction }>('place', {
+      matchId,
+      sportType,
+      homeTeam,
+      awayTeam,
+      commenceTime,
+      predictedOutcome: outcome
+    })
+
+    if (apiRes.error) {
+      toastStore.showToast('預測失敗', apiRes.error, false)
+      return false
+    }
+
+    if (!apiRes.fallback && apiRes.data?.prediction) {
+      predictions.value.unshift(apiRes.data.prediction)
+      toastStore.showToast(
+        '預測成功',
+        `已預測 ${homeTeam} vs ${awayTeam} 的勝出者為 ${outcome === 'home' ? homeTeam : awayTeam}`
+      )
+      return true
+    }
+
+    // DEV local fallback
     const { data, error } = await supabase
       .from('sports_predictions')
       .insert({
@@ -95,6 +118,19 @@ export const useSportsPredictionsStore = defineStore('sportsPredictions', () => 
   }
 
   const updatePredictionStatus = async (id: string, status: 'won' | 'lost', homeScore?: number, awayScore?: number) => {
+    const apiRes = await callPredictionsApi<{ prediction: SportsPrediction }>('resolve', { id })
+    if (apiRes.error) return
+    if (!apiRes.fallback && apiRes.data?.prediction) {
+      const serverPred = apiRes.data.prediction
+      const pred = predictions.value.find(p => p.id === id)
+      if (pred) {
+        pred.status = serverPred.status
+        pred.home_score = serverPred.home_score
+        pred.away_score = serverPred.away_score
+      }
+      return
+    }
+
     const updates: any = { status }
     if (homeScore !== undefined) updates.home_score = homeScore
     if (awayScore !== undefined) updates.away_score = awayScore
@@ -124,6 +160,17 @@ export const useSportsPredictionsStore = defineStore('sportsPredictions', () => 
   }
 
   const deletePrediction = async (id: string) => {
+    const apiRes = await callPredictionsApi('delete', { id })
+    if (apiRes.error) {
+      toastStore.showToast('刪除失敗', '無法刪除預測紀錄，請稍後再試。', false)
+      return false
+    }
+    if (!apiRes.fallback) {
+      predictions.value = predictions.value.filter(p => p.id !== id)
+      toastStore.showToast('已刪除預測', '您可以重新進行預測選擇。')
+      return true
+    }
+
     const { error } = await supabase
       .from('sports_predictions')
       .delete()

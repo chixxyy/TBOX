@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
 import { isEntryLoading, chatSession, goToLogin, globalNews } from '../stores'
-import Globe from 'globe.gl'
 
 const globeEl = ref<HTMLElement | null>(null)
 let globe: any = null
@@ -163,13 +162,18 @@ const handleResize = () => {
   }
 }
 
-onMounted(() => {
+let unmounted = false
+
+onMounted(async () => {
   setTimeout(() => {
     isReady.value = true
   }, 2000)
 
-  if (globeEl.value) {
-    globe = (Globe as any)()(globeEl.value)
+  if (!globeEl.value) return
+  const { default: Globe } = await import('globe.gl')
+  if (unmounted || !globeEl.value) return
+
+  globe = (Globe as any)()(globeEl.value)
       .globeImageUrl('//unpkg.com/three-globe/example/img/earth-dark.jpg')
       .bumpImageUrl('//unpkg.com/three-globe/example/img/earth-topology.png')
       .backgroundImageUrl('//unpkg.com/three-globe/example/img/night-sky.png')
@@ -225,7 +229,6 @@ onMounted(() => {
         el.onclick = () => selectNews(d);
         return el;
       })
-  }
 })
 
 watch(globeData, (newData) => {
@@ -241,6 +244,7 @@ watch(arcsData, (newData) => {
 })
 
 onUnmounted(() => {
+  unmounted = true
   window.removeEventListener('resize', handleResize)
   if (globe) {
     globe._destructor()

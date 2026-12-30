@@ -525,6 +525,37 @@ export async function callTradeApi<T = any>(
   }
 }
 
+export async function callPredictionsApi<T = any>(
+  action: 'place' | 'resolve' | 'delete',
+  payload: Record<string, any> = {}
+): Promise<{ data: T | null; error: string | null; fallback?: boolean }> {
+  if (useLocalDevFallback) {
+    return { data: null, error: null, fallback: true }
+  }
+  const token = getStoredToken()
+  try {
+    const res = await fetch(`/api/predictions/${action}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify(payload)
+    })
+    if (import.meta.env.DEV && res.status === 404) {
+      useLocalDevFallback = true
+      return { data: null, error: null, fallback: true }
+    }
+    const json: any = await res.json().catch(() => ({}))
+    if (!res.ok || json.error) {
+      return { data: null, error: json.error || `HTTP ${res.status}` }
+    }
+    return { data: json as T, error: null }
+  } catch (err: any) {
+    return { data: null, error: err?.message || 'Network error' }
+  }
+}
+
 export async function wipeDatabaseFromClient(): Promise<{ ok: boolean; error?: string }> {
   if (useLocalDevFallback && import.meta.env.DEV) {
     const tables = ['messages', 'profiles', 'price_alerts', 'portfolio', 'virtual_accounts', 'virtual_portfolio', 'virtual_pending_orders', 'sports_predictions']

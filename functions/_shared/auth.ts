@@ -21,6 +21,8 @@ export interface Env {
   JWT_SECRET?: string
   ODDS_API_KEY?: string
   VITE_ODDS_API_KEY?: string
+  GEMINI_API_KEY?: string
+  VITE_GEMINI_API_KEY?: string
 }
 
 export interface AuthUser {

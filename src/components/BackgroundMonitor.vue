@@ -556,29 +556,31 @@ function connectAlertMonitor() {
         }
       }
 
-      priceAlerts.value.forEach(alert => {
-        if (alert.triggered) return
-        
-        const normalizedSymbol = alert.symbol.replace('/', '').toUpperCase()
-        const currentPrice = prices[normalizedSymbol]
-        if (!currentPrice) return
+      if (priceAlerts.value.some(a => !a.triggered)) {
+        priceAlerts.value.forEach(alert => {
+          if (alert.triggered) return
+          
+          const normalizedSymbol = alert.symbol.replace('/', '').toUpperCase()
+          const currentPrice = prices[normalizedSymbol]
+          if (!currentPrice) return
 
-        let isTriggered = false
-        if (alert.condition === 'above' && currentPrice >= alert.targetPrice) isTriggered = true
-        if (alert.condition === 'below' && currentPrice <= alert.targetPrice) isTriggered = true
+          let isTriggered = false
+          if (alert.condition === 'above' && currentPrice >= alert.targetPrice) isTriggered = true
+          if (alert.condition === 'below' && currentPrice <= alert.targetPrice) isTriggered = true
 
-        if (isTriggered) {
-          alert.triggered = true
-          if (isNotificationsEnabled.value) {
-            sendDesktopNotification(
-              '🔔 到價提醒觸發',
-              `${alert.symbol} 已達到設定價格 ${alert.targetPrice} (目前: ${currentPrice})`
-            )
+          if (isTriggered) {
+            alert.triggered = true
+            if (isNotificationsEnabled.value) {
+              sendDesktopNotification(
+                '🔔 到價提醒觸發',
+                `${alert.symbol} 已達到設定價格 ${alert.targetPrice} (目前: ${currentPrice})`
+              )
+            }
+            showToast('🔔 到價提醒觸發', `${alert.symbol} 已達到設定價格 ${alert.targetPrice} (目前: ${currentPrice})`)
+            updatePriceAlertTriggered(alert.id)
           }
-          showToast('🔔 到價提醒觸發', `${alert.symbol} 已達到設定價格 ${alert.targetPrice} (目前: ${currentPrice})`)
-          updatePriceAlertTriggered(alert.id)
-        }
-      })
+        })
+      }
     } catch (e) {
       // Ignore malformed frames
     }
@@ -712,17 +714,17 @@ onMounted(() => {
   syncPortfolioStockPrices() // Initial sync — now parallel!
   fetchBdiData() // Initial BDI sync
   
-  newsTimer = setInterval(syncNews, 30000)
-  moversTimer = setInterval(syncMovers, 10000)
-  stockSyncTimer = setInterval(syncPortfolioStockPrices, 60000) // Every minute
-  bdiTimer = setInterval(fetchBdiData, 300000) // Every 5 minutes
+  newsTimer = setInterval(() => { if (!document.hidden) syncNews() }, 30000)
+  moversTimer = setInterval(() => { if (!document.hidden) syncMovers() }, 10000)
+  stockSyncTimer = setInterval(() => { if (!document.hidden) syncPortfolioStockPrices() }, 60000) // Every minute
+  bdiTimer = setInterval(() => { if (!document.hidden) fetchBdiData() }, 300000) // Every 5 minutes
 
   // Earnings Check: wait 15 seconds after app mount to avoid initial slowdown
   earningsDelayTimeout = setTimeout(() => {
-    checkEarningsAlerts()
+    if (!document.hidden) checkEarningsAlerts()
   }, 15000)
   // Check every 6 hours
-  earningsIntervalTimer = setInterval(checkEarningsAlerts, 6 * 60 * 60 * 1000)
+  earningsIntervalTimer = setInterval(() => { if (!document.hidden) checkEarningsAlerts() }, 6 * 60 * 60 * 1000)
 })
 
 onUnmounted(() => {
